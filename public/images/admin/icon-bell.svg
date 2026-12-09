@@ -1,0 +1,11 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="44" height="44" viewBox="0 0 44 44" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Bell">
+<rect x="0.5" y="0.5" width="43" height="43" rx="13.5" fill="white"/>
+<rect x="0.5" y="0.5" width="43" height="43" rx="13.5" stroke="#DCE7EF"/>
+<g id="Icon/bell">
+<path id="Vector" d="M17 25.3333V21.1667C17 19.8406 17.5268 18.5688 18.4645 17.6311C19.4021 16.6935 20.6739 16.1667 22 16.1667C23.3261 16.1667 24.5979 16.6935 25.5355 17.6311C26.4732 18.5688 27 19.8406 27 21.1667V25.3333L28.6667 27H15.3333L17 25.3333Z" stroke-width="1.66667" stroke-linecap="round" stroke-linejoin="round" stroke="#0B2545"/>
+<path id="Vector_2" d="M20.3333 28.6667C20.3333 29.1087 20.5089 29.5326 20.8215 29.8452C21.134 30.1577 21.558 30.3333 22 30.3333C22.442 30.3333 22.8659 30.1577 23.1785 29.8452C23.4911 29.5326 23.6667 29.1087 23.6667 28.6667" stroke-width="1.66667" stroke-linecap="round" stroke-linejoin="round" stroke="#0B2545"/>
+</g>
+<circle id="Ellipse" cx="30.5" cy="13.5" r="4.5" fill="#F36691"/>
+</g>
+</svg>

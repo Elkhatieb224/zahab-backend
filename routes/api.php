@@ -1,0 +1,164 @@
+<?php
+
+use App\Http\Controllers\Api\V1\Admin\AuthController as AdminAuthController;
+use App\Http\Controllers\Api\V1\Admin\CaptainController as AdminCaptainController;
+use App\Http\Controllers\Api\V1\Admin\FinanceApiController as AdminFinanceApiController;
+use App\Http\Controllers\Api\V1\Admin\MeController as AdminMeController;
+use App\Http\Controllers\Api\V1\Admin\OrderController as AdminApiOrderController;
+use App\Http\Controllers\Api\V1\Admin\StaffController as AdminStaffController;
+use App\Http\Controllers\Api\V1\Admin\TicketController as AdminTicketController;
+use App\Http\Controllers\Api\V1\Admin\WalletController as AdminWalletController;
+use App\Http\Controllers\Api\V1\Admin\WithdrawalController as AdminWithdrawalController;
+use App\Http\Controllers\Api\V1\Auth\MobileAuthController;
+use App\Http\Controllers\Api\V1\Captain\CaptainInvoiceController;
+use App\Http\Controllers\Api\V1\Captain\CaptainKycController;
+use App\Http\Controllers\Api\V1\Captain\CaptainOrderController;
+use App\Http\Controllers\Api\V1\Captain\CaptainStatusController;
+use App\Http\Controllers\Api\V1\Captain\CaptainWithdrawalController;
+use App\Http\Controllers\Api\V1\Customer\CustomerInvoiceController;
+use App\Http\Controllers\Api\V1\Customer\CustomerOrderController;
+use App\Http\Controllers\Api\V1\Customer\CustomerPaymentController;
+use App\Http\Controllers\Api\V1\Customer\CustomerNotificationController;
+use App\Http\Controllers\Api\V1\Customer\CustomerWalletController;
+use App\Http\Controllers\Api\V1\Shared\OrderMessageController;
+use App\Http\Controllers\Api\V1\Shared\PaymentMethodController;
+use App\Http\Controllers\Api\V1\Shared\RatingController;
+use App\Http\Controllers\Api\V1\Support\TicketController as SupportTicketController;
+use Illuminate\Support\Facades\Route;
+
+Route::prefix('v1')->group(function () {
+    Route::get('payment-methods', [PaymentMethodController::class, 'index']);
+
+    Route::prefix('auth')->group(function () {
+        Route::post('otp/request', [MobileAuthController::class, 'requestOtp']);
+        Route::post('otp/verify', [MobileAuthController::class, 'verifyOtp']);
+        Route::post('login', [MobileAuthController::class, 'login']);
+        Route::post('register', [MobileAuthController::class, 'register']);
+        Route::post('password/forgot', [MobileAuthController::class, 'forgotPassword']);
+        Route::post('password/reset', [MobileAuthController::class, 'resetPassword']);
+        Route::post('token/refresh', [MobileAuthController::class, 'refresh']);
+        Route::middleware('auth:sanctum')->post('logout', [MobileAuthController::class, 'logout']);
+    });
+
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::get('me', [MobileAuthController::class, 'me']);
+        Route::patch('me', [MobileAuthController::class, 'updateMe']);
+        Route::post('support/tickets', [SupportTicketController::class, 'store']);
+
+        Route::prefix('customer')->group(function () {
+            Route::get('orders', [CustomerOrderController::class, 'index']);
+            Route::post('orders', [CustomerOrderController::class, 'store']);
+            Route::get('orders/{order}', [CustomerOrderController::class, 'show']);
+            Route::post('orders/{order}/cancel', [CustomerOrderController::class, 'cancel']);
+            Route::get('orders/{order}/offers', [CustomerOrderController::class, 'offers']);
+            Route::post('orders/{order}/offers/{offer}/accept', [CustomerOrderController::class, 'acceptOffer']);
+            Route::get('orders/{order}/invoice', [CustomerInvoiceController::class, 'show']);
+            Route::post('orders/{order}/invoice/decision', [CustomerInvoiceController::class, 'decide']);
+            Route::post('orders/{order}/payments', [CustomerPaymentController::class, 'store']);
+            Route::get('orders/{order}/messages', [OrderMessageController::class, 'index']);
+            Route::post('orders/{order}/messages', [OrderMessageController::class, 'store']);
+            Route::post('orders/{order}/rating', [RatingController::class, 'store']);
+            Route::get('wallet', [CustomerWalletController::class, 'show']);
+            Route::get('notifications', [CustomerNotificationController::class, 'index']);
+            Route::post('notifications/{notification}/read', [CustomerNotificationController::class, 'markRead']);
+        });
+
+        Route::prefix('captain')->group(function () {
+            Route::get('kyc', [CaptainKycController::class, 'show']);
+            Route::post('kyc', [CaptainKycController::class, 'store']);
+            Route::post('kyc/resubmit', [CaptainKycController::class, 'resubmit']);
+            Route::get('orders/demand', [CaptainOrderController::class, 'demand']);
+            Route::post('orders/{order}/offers', [CaptainOrderController::class, 'submitOffer']);
+            Route::post('offers/{offer}/withdraw', [CaptainOrderController::class, 'withdrawOffer']);
+            Route::post('presence', [CaptainOrderController::class, 'presence']);
+            Route::post('orders/{order}/invoice', [CaptainInvoiceController::class, 'store']);
+            Route::post('orders/{order}/status', [CaptainStatusController::class, 'update']);
+            Route::post('orders/{order}/picked-up', [CaptainStatusController::class, 'pickedUp']);
+            Route::post('orders/{order}/on-the-way', [CaptainStatusController::class, 'onTheWay']);
+            Route::post('orders/{order}/delivered', [CaptainStatusController::class, 'delivered']);
+            Route::get('orders/{order}/messages', [OrderMessageController::class, 'index']);
+            Route::post('orders/{order}/messages', [OrderMessageController::class, 'store']);
+            Route::post('orders/{order}/rating', [RatingController::class, 'store']);
+            Route::get('withdrawals', [CaptainWithdrawalController::class, 'index']);
+            Route::post('withdrawals', [CaptainWithdrawalController::class, 'store']);
+        });
+    });
+
+    Route::prefix('admin')->group(function () {
+        Route::post('auth/login', [AdminAuthController::class, 'login'])->middleware('throttle:5,1');
+
+        Route::middleware(['auth:sanctum', 'admin.api'])->group(function () {
+            Route::post('auth/logout', [AdminAuthController::class, 'logout']);
+            Route::get('me', AdminMeController::class);
+
+            Route::get('orders', [AdminApiOrderController::class, 'index'])
+                ->middleware('admin.permission:orders.read');
+            Route::get('orders/{order}', [AdminApiOrderController::class, 'show'])
+                ->middleware('admin.permission:orders.read');
+
+            Route::put('staff/{staff}/roles', [AdminStaffController::class, 'updateRoles'])
+                ->middleware('admin.permission:admin_users.roles.assign');
+            Route::post('staff/{staff}/disable', [AdminStaffController::class, 'disable'])
+                ->middleware('admin.permission:admin_users.disable');
+
+            Route::get('customers/{customer}/wallet', [AdminWalletController::class, 'show'])
+                ->middleware('admin.permission:wallets.read');
+            Route::post('customers/{customer}/wallet-adjustments', [AdminWalletController::class, 'adjust'])
+                ->middleware('admin.permission:wallets.adjust');
+
+            Route::post('captains/{captain}/approve', [AdminCaptainController::class, 'approve'])
+                ->middleware('admin.permission:captains.approve');
+            Route::post('captains/{captain}/reject', [AdminCaptainController::class, 'reject'])
+                ->middleware('admin.permission:captains.reject');
+            Route::post('captains/{captain}/documents/{document}', [AdminCaptainController::class, 'reviewDocument'])
+                ->middleware('admin.permission:captains.review');
+
+            Route::get('withdrawals', [AdminWithdrawalController::class, 'index'])
+                ->middleware('admin.permission:withdrawals.read');
+            Route::post('withdrawals/{withdrawal}/decision', [AdminWithdrawalController::class, 'decide'])
+                ->middleware('admin.permission:withdrawals.decide');
+            Route::post('withdrawals/{withdrawal}/mark-paid', [AdminWithdrawalController::class, 'markPaid'])
+                ->middleware('admin.permission:withdrawals.mark_paid');
+
+            Route::get('tickets', [AdminTicketController::class, 'index'])
+                ->middleware('admin.permission:tickets.read');
+            Route::post('tickets/{ticket}/messages', [AdminTicketController::class, 'reply'])
+                ->middleware('admin.permission:tickets.reply');
+
+            // Financial, Rewards, Settlements, Refunds, Pricing, Policies, Areas, Disputes, Reports API
+            Route::get('finance/ledger', [AdminFinanceApiController::class, 'ledger'])
+                ->middleware('admin.permission:finance.ledger.read');
+            Route::post('rewards', [AdminFinanceApiController::class, 'grantReward'])
+                ->middleware('admin.permission:rewards.grant');
+            Route::post('rewards/{reward}/reverse', [AdminFinanceApiController::class, 'reverseReward'])
+                ->middleware('admin.permission:rewards.grant');
+            Route::post('deductions', [AdminFinanceApiController::class, 'applyDeduction'])
+                ->middleware('admin.permission:deductions.manage');
+            Route::post('deductions/{deduction}/reverse', [AdminFinanceApiController::class, 'reverseDeduction'])
+                ->middleware('admin.permission:deductions.manage');
+            Route::post('settlements', [AdminFinanceApiController::class, 'createSettlement'])
+                ->middleware('admin.permission:settlements.manage');
+            Route::post('settlements/{settlement}/approve', [AdminFinanceApiController::class, 'approveSettlement'])
+                ->middleware('admin.permission:settlements.manage');
+            Route::post('settlements/{settlement}/payout', [AdminFinanceApiController::class, 'executePayout'])
+                ->middleware('admin.permission:payouts.execute');
+            Route::post('refunds', [AdminFinanceApiController::class, 'requestRefund'])
+                ->middleware('admin.permission:payments.refund');
+            Route::post('refunds/{refund}/process', [AdminFinanceApiController::class, 'processRefund'])
+                ->middleware('admin.permission:payments.refund');
+            Route::get('pricing', [AdminFinanceApiController::class, 'pricing'])
+                ->middleware('admin.permission:pricing.read');
+            Route::get('policies', [AdminFinanceApiController::class, 'policies'])
+                ->middleware('admin.permission:policies.read');
+            Route::get('areas', [AdminFinanceApiController::class, 'areas'])
+                ->middleware('admin.permission:areas.read');
+            Route::get('disputes', [AdminFinanceApiController::class, 'disputes'])
+                ->middleware('admin.permission:disputes.read');
+            Route::post('disputes/{dispute}/resolve', [AdminFinanceApiController::class, 'resolveDispute'])
+                ->middleware('admin.permission:disputes.manage');
+            Route::get('reports/financial', [AdminFinanceApiController::class, 'financialReport'])
+                ->middleware('admin.permission:reports.finance.read');
+        });
+    });
+});
+

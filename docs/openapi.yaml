@@ -1,0 +1,347 @@
+openapi: 3.1.0
+info:
+  title: Zahab API
+  version: 1.0.0
+  description: |
+    REST API for Zahab mobile actors and admin.
+    Flutter apps are intentionally not wired in this phase.
+servers:
+  - url: /api/v1
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            required_permission: { type: string }
+            details: { type: object }
+    PaginatedMeta:
+      type: object
+      properties:
+        page: { type: integer }
+        per_page: { type: integer }
+        total: { type: integer }
+paths:
+  /auth/otp/request:
+    post:
+      tags: [Auth]
+      summary: Request OTP (stub in non-production)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, actor_type, purpose]
+              properties:
+                phone: { type: string }
+                actor_type: { type: string, enum: [customer, captain] }
+                purpose: { type: string, enum: [register, login, reset_password] }
+      responses:
+        "200": { description: OTP accepted }
+  /auth/otp/verify:
+    post:
+      tags: [Auth]
+      summary: Verify OTP and issue token when user exists
+      responses:
+        "200": { description: Verified }
+        "422":
+          description: Invalid OTP
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Password login
+      responses:
+        "200": { description: Bearer token }
+        "401":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register customer or captain
+      responses:
+        "201": { description: Created }
+  /me:
+    get:
+      tags: [Auth]
+      security: [{ bearerAuth: [] }]
+      summary: Current mobile profile
+      responses:
+        "200": { description: Profile }
+  /customer/orders:
+    get:
+      tags: [Customer]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: tab
+          schema: { type: string, enum: [current, completed, cancelled] }
+      responses:
+        "200": { description: Paginated orders }
+    post:
+      tags: [Customer]
+      security: [{ bearerAuth: [] }]
+      summary: Create order (rejects carRental)
+      responses:
+        "201": { description: Created }
+        "422": { description: Non-orderable service }
+  /customer/orders/{order}/offers/{offer}/accept:
+    post:
+      tags: [Customer]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Status offerSelected }
+  /customer/orders/{order}/invoice:
+    get:
+      tags: [Customer]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Invoice lines }
+  /customer/orders/{order}/invoice/decision:
+    post:
+      tags: [Customer]
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [approve, reject] }
+      responses:
+        "200": { description: Decision recorded }
+  /customer/orders/{order}/payments:
+    post:
+      tags: [Customer]
+      security: [{ bearerAuth: [] }]
+      summary: Stub only. Status moves pending to captured. provider is always stub. production_gateway is false.
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          schema: { type: string }
+      responses:
+        "201": { description: Stub payment captured }
+  /customer/wallet:
+    get:
+      tags: [Customer]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Balance and ledger }
+  /customer/orders/{order}/messages:
+    get:
+      tags: [Customer]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Thread }
+    post:
+      tags: [Customer]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "201": { description: Message stored }
+  /customer/orders/{order}/rating:
+    post:
+      tags: [Customer]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "201": { description: Rating stored }
+  /captain/kyc:
+    get:
+      tags: [Captain]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: KYC status }
+    post:
+      tags: [Captain]
+      security: [{ bearerAuth: [] }]
+      summary: Submit KYC fields and optional files
+      responses:
+        "201": { description: Submitted }
+  /captain/orders/demand:
+    get:
+      tags: [Captain]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Waiting offers for vehicle class }
+  /captain/orders/{order}/offers:
+    post:
+      tags: [Captain]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "201": { description: Offer created }
+  /captain/presence:
+    post:
+      tags: [Captain]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Presence updated }
+  /captain/orders/{order}/invoice:
+    post:
+      tags: [Captain]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "201": { description: Invoice pending customer }
+  /captain/orders/{order}/status:
+    post:
+      tags: [Captain]
+      security: [{ bearerAuth: [] }]
+      summary: pickedUp | onTheWay | delivered
+      responses:
+        "200": { description: Transitioned }
+  /admin/auth/login:
+    post:
+      tags: [Admin]
+      responses:
+        "200": { description: Admin bearer token }
+  /admin/me:
+    get:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Roles and permission codes }
+  /admin/orders:
+    get:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Requires orders.read
+      responses:
+        "200": { description: Orders }
+        "403":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /admin/staff/{staff}/roles:
+    put:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Requires admin_users.roles.assign
+      responses:
+        "200": { description: Updated }
+        "422": { description: RBAC lock violation }
+  /captain/kyc/resubmit:
+    post:
+      tags: [Captain]
+      security: [{ bearerAuth: [] }]
+      summary: Resubmit KYC after rejection or when an approved profile needs re-review
+      responses:
+        "201": { description: Status returns to submitted. Previous documents are kept. }
+  /captain/orders/{order}/picked-up:
+    post:
+      tags: [Captain]
+      security: [{ bearerAuth: [] }]
+      summary: Transition offerSelected to pickedUp
+      responses:
+        "200": { description: Order pickedUp }
+  /captain/orders/{order}/on-the-way:
+    post:
+      tags: [Captain]
+      security: [{ bearerAuth: [] }]
+      summary: Transition pickedUp to onTheWay
+      responses:
+        "200": { description: Order onTheWay }
+  /captain/orders/{order}/delivered:
+    post:
+      tags: [Captain]
+      security: [{ bearerAuth: [] }]
+      summary: Transition onTheWay to delivered and accrue earning with commission 0
+      responses:
+        "200": { description: Order delivered }
+  /captain/withdrawals:
+    post:
+      tags: [Captain]
+      security: [{ bearerAuth: [] }]
+      summary: Request a withdrawal. Requires a verified bank account.
+      responses:
+        "201": { description: Withdrawal requested }
+        "422": { description: Bank not verified or amount exceeds available earnings }
+  /support/tickets:
+    post:
+      tags: [Support]
+      security: [{ bearerAuth: [] }]
+      summary: Customer or captain opens a support ticket
+      responses:
+        "201": { description: Ticket opened }
+  /admin/captains/{captain}/approve:
+    post:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Requires captains.approve
+      responses:
+        "200": { description: Captain approved }
+  /admin/captains/{captain}/reject:
+    post:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Requires captains.reject
+      responses:
+        "200": { description: Captain rejected }
+  /admin/captains/{captain}/documents/{document}:
+    post:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Requires captains.review. Decision approve or reject. Files stay on the private disk.
+      responses:
+        "200": { description: Document accepted or rejected }
+  /admin/customers/{customer}/wallet:
+    get:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Requires wallets.read
+      responses:
+        "200": { description: Balance and transactions }
+  /admin/customers/{customer}/wallet-adjustments:
+    post:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Requires wallets.adjust. Credit or debit with a reason. Not an order debit.
+      responses:
+        "200": { description: Balance updated }
+  /admin/withdrawals:
+    get:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Requires withdrawals.read
+      responses:
+        "200": { description: Withdrawal queue }
+  /admin/withdrawals/{withdrawal}/decision:
+    post:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Requires withdrawals.decide
+      responses:
+        "200": { description: Approved or rejected }
+  /admin/withdrawals/{withdrawal}/mark-paid:
+    post:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Requires withdrawals.mark_paid and a still-verified bank account
+      responses:
+        "200": { description: Marked paid with a bank reference }
+  /admin/tickets:
+    get:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Requires tickets.read
+      responses:
+        "200": { description: Ticket queue }
+  /admin/tickets/{ticket}/messages:
+    post:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Requires tickets.reply
+      responses:
+        "201": { description: Reply stored }

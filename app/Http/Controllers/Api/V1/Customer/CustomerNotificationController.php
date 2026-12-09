@@ -1,0 +1,41 @@
+<?php
+
+namespace App\Http\Controllers\Api\V1\Customer;
+
+use App\Http\Controllers\Api\V1\Concerns\ApiResponses;
+use App\Http\Controllers\Controller;
+use App\Models\AppNotification;
+use App\Services\Notifications\NotificationService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+
+class CustomerNotificationController extends Controller
+{
+    use ApiResponses;
+
+    public function index(Request $request): JsonResponse
+    {
+        $rows = AppNotification::query()
+            ->where('user_id', $request->user()->id)
+            ->latest('id')
+            ->paginate((int) $request->input('per_page', 25));
+
+        return $this->paginated(
+            $rows->through(fn (AppNotification $n) => [
+                'id' => $n->id,
+                'title' => $n->title,
+                'body' => $n->body,
+                'is_read' => $n->is_read,
+                'category' => $n->category,
+                'created_at' => optional($n->created_at)?->toIso8601String(),
+            ])
+        );
+    }
+
+    public function markRead(Request $request, int $notification, NotificationService $notifications): JsonResponse
+    {
+        $notifications->markRead($request->user(), $notification);
+
+        return $this->ok(['read' => true]);
+    }
+}
