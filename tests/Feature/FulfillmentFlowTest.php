@@ -96,7 +96,17 @@ class FulfillmentFlowTest extends TestCase
         Sanctum::actingAs($captainUser);
         $this->postJson("/api/v1/captain/orders/{$orderId}/status", ['status' => 'pickedUp'])->assertOk();
         $this->postJson("/api/v1/captain/orders/{$orderId}/status", ['status' => 'onTheWay'])->assertOk();
-        $this->postJson("/api/v1/captain/orders/{$orderId}/status", ['status' => 'delivered'])
+
+        Sanctum::actingAs($customerUser);
+        $deliveryCode = $this->getJson("/api/v1/customer/orders/{$orderPublicId}/delivery-code")
+            ->assertOk()
+            ->json('data.delivery_code');
+
+        Sanctum::actingAs($captainUser);
+        $this->postJson("/api/v1/captain/orders/{$orderId}/status", [
+            'status' => 'delivered',
+            'delivery_code' => $deliveryCode,
+        ])
             ->assertOk()
             ->assertJsonPath('data.status', 'delivered');
 

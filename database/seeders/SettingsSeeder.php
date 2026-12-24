@@ -41,6 +41,7 @@ class SettingsSeeder extends Seeder
             'tax.enabled' => ['group' => 'finance', 'label_ar' => 'تفعيل الضريبة (VAT)', 'label_en' => 'Enable VAT', 'value' => ['value' => false], 'secret' => false],
             'tax.rate_percent' => ['group' => 'finance', 'label_ar' => 'نسبة الضريبة (%)', 'label_en' => 'VAT Rate (%)', 'value' => ['value' => 15], 'secret' => false],
             'wallet.max_single_adjustment_sar' => ['group' => 'finance', 'label_ar' => 'الحد الأقصى لتعديل المحفظة (ر.س)', 'label_en' => 'Max Wallet Adjustment (SAR)', 'value' => ['value' => 2000], 'secret' => false],
+            'min_withdrawal_sar' => ['group' => 'finance', 'label_ar' => 'الحد الأدنى للسحب (ر.س)', 'label_en' => 'Min Withdrawal (SAR)', 'value' => ['value' => 0], 'secret' => false],
             'payment.stub_only' => ['group' => 'payments', 'label_ar' => 'وضع الدفع التجريبي (Stub)', 'label_en' => 'Payment Stub Mode', 'value' => true, 'secret' => false],
             'payment.gateway_provider' => ['group' => 'payments', 'label_ar' => 'مزود بوابة الدفع', 'label_en' => 'Payment Gateway Provider', 'value' => ['value' => 'none'], 'secret' => false],
             'payment.gateway_secret_key' => ['group' => 'payments', 'label_ar' => 'مفتاح بوابة الدفع السري', 'label_en' => 'Payment Gateway Secret Key', 'value' => ['configured' => false], 'secret' => true],

@@ -40,6 +40,11 @@ class Captain extends Model
         'suspended_at',
     ];
 
+    protected $hidden = [
+        'national_id',
+        'license_number',
+    ];
+
     protected function casts(): array
     {
         return [

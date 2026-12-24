@@ -61,6 +61,7 @@ class OrderMessageController extends Controller
     private function canAccess(Request $request, Order $order): bool
     {
         $user = $request->user();
+        $order->loadMissing('assignment');
         if ($user->actor_type === 'customer') {
             return (int) $order->customer_user_id === (int) $user->id;
         }

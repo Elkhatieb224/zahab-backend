@@ -11,31 +11,35 @@ use App\Models\Offer;
 use App\Models\Order;
 use App\Models\User;
 use App\Services\Offers\OfferService;
+use App\Services\Orders\DeliveryCodeService;
 use App\Services\Orders\OrderService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+use ValueError;
 
 class CustomerOrderController extends Controller
 {
     use ApiResponses;
 
-    public function index(Request $request): JsonResponse
+    public function index(Request $request, OfferService $offers): JsonResponse
     {
         /** @var User $user */
         $user = $request->user();
-        if ($user->actor_type !== 'customer') {
-            return $this->error('forbidden', 'Customer token required', 403);
-        }
+        $offers->expireStaleWaitingOrders();
 
         $tab = $request->string('tab', 'current')->toString();
-        $query = Order::query()->where('customer_user_id', $user->id)->latest('id');
+        $query = Order::query()
+            ->with(['assignment.captainProfile', 'latestLocation', 'customerProfile'])
+            ->where('customer_user_id', $user->id)
+            ->latest('id');
 
         $query->when($tab === 'completed', fn ($q) => $q->where('status', 'delivered'))
             ->when($tab === 'cancelled', fn ($q) => $q->where('status', 'cancelled'))
             ->when($tab === 'current', fn ($q) => $q->whereNotIn('status', ['delivered', 'cancelled']));
 
         return $this->paginated(
-            $query->paginate((int) $request->input('per_page', 25))
+            $query->paginate($this->perPage($request))
                 ->through(fn (Order $o) => (new OrderResource($o))->resolve())
         );
     }
@@ -44,18 +48,27 @@ class CustomerOrderController extends Controller
     {
         /** @var User $user */
         $user = $request->user();
-        if ($user->actor_type !== 'customer') {
-            return $this->error('forbidden', 'Customer token required', 403);
-        }
 
         $data = $request->validate([
-            'service_type' => ['required', 'string'],
+            'service_type' => ['required', 'string', Rule::in(array_map(fn (ServiceType $t) => $t->value, ServiceType::cases()))],
             'title' => ['nullable', 'string', 'max:180'],
             'payload' => ['nullable', 'array'],
             'coupon_code' => ['nullable', 'string', 'max:32'],
+            'pickup_address' => ['nullable', 'string', 'max:255'],
+            'pickup_lat' => ['nullable', 'numeric', 'between:-90,90'],
+            'pickup_lng' => ['nullable', 'numeric', 'between:-180,180'],
+            'delivery_address' => ['nullable', 'string', 'max:255'],
+            'delivery_lat' => ['nullable', 'numeric', 'between:-90,90'],
+            'delivery_lng' => ['nullable', 'numeric', 'between:-180,180'],
+            'service_area_id' => ['nullable', 'integer', 'exists:service_areas,id'],
         ]);
 
-        $type = ServiceType::from($data['service_type']);
+        try {
+            $type = ServiceType::from($data['service_type']);
+        } catch (ValueError) {
+            return $this->error('validation_error', 'Unknown service type', 422);
+        }
+
         if (! $type->createsOrder()) {
             return $this->error('service_not_orderable', 'carRental is not an order', 422);
         }
@@ -66,18 +79,24 @@ class CustomerOrderController extends Controller
             $data['payload'] ?? [],
             $data['title'] ?? null,
             $data['coupon_code'] ?? null,
+            array_intersect_key($data, array_flip([
+                'pickup_address', 'pickup_lat', 'pickup_lng',
+                'delivery_address', 'delivery_lat', 'delivery_lng',
+                'service_area_id',
+            ])),
         );
 
         return $this->ok(new OrderResource($order), 201);
     }
 
-    public function show(Request $request, Order $order): JsonResponse
+    public function show(Request $request, Order $order, OfferService $offers): JsonResponse
     {
         if ($request->user()->id !== $order->customer_user_id) {
             return $this->error('forbidden', 'Not your order', 403);
         }
 
-        $order->load('offers');
+        $offers->expireStaleWaitingOrders();
+        $order->refresh()->load(['offers', 'assignment.captainProfile', 'latestLocation', 'customerProfile', 'invoice']);
 
         return $this->ok(new OrderResource($order));
     }
@@ -101,11 +120,13 @@ class CustomerOrderController extends Controller
         return $this->ok(new OrderResource($order));
     }
 
-    public function offers(Request $request, Order $order): JsonResponse
+    public function offers(Request $request, Order $order, OfferService $offers): JsonResponse
     {
         if ($request->user()->id !== $order->customer_user_id) {
             return $this->error('forbidden', 'Not your order', 403);
         }
+
+        $offers->expireStaleWaitingOrders();
 
         return $this->ok(OfferResource::collection($order->offers()->latest('id')->get()));
     }
@@ -122,6 +143,49 @@ class CustomerOrderController extends Controller
             return $this->error('invalid_transition', $e->getMessage(), 422);
         }
 
-        return $this->ok(new OrderResource($order->fresh('offers')));
+        return $this->ok(new OrderResource($order->fresh(['offers', 'assignment.captainProfile', 'latestLocation'])));
+    }
+
+    public function location(Request $request, Order $order): JsonResponse
+    {
+        if ($request->user()->id !== $order->customer_user_id) {
+            return $this->error('forbidden', 'Not your order', 403);
+        }
+
+        $order->loadMissing(['latestLocation', 'assignment.captainProfile']);
+        $location = $order->latestLocation;
+
+        return $this->ok([
+            'order_id' => $order->public_id,
+            'status' => $order->status,
+            'location' => $location ? [
+                'lat' => (float) $location->lat,
+                'lng' => (float) $location->lng,
+                'heading' => $location->heading !== null ? (float) $location->heading : null,
+                'speed_kmh' => $location->speed_kmh !== null ? (float) $location->speed_kmh : null,
+                'recorded_at' => optional($location->recorded_at)?->toIso8601String(),
+            ] : null,
+        ]);
+    }
+
+    public function deliveryCode(Request $request, Order $order, DeliveryCodeService $codes): JsonResponse
+    {
+        if ($request->user()->id !== $order->customer_user_id) {
+            return $this->error('forbidden', 'Not your order', 403);
+        }
+
+        try {
+            return $this->ok($codes->revealForCustomer($order, (int) $request->user()->id));
+        } catch (\InvalidArgumentException $e) {
+            $message = match ($e->getMessage()) {
+                'Not your order' => 'Not your order',
+                'Delivery code already used' => 'رمز التسليم مستخدم مسبقاً',
+                'Delivery code expired' => 'رمز التسليم منتهٍ',
+                default => 'رمز التسليم غير متاح لهذا الطلب',
+            };
+            $status = $e->getMessage() === 'Not your order' ? 403 : 422;
+
+            return $this->error('delivery_code_unavailable', $message, $status);
+        }
     }
 }

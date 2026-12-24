@@ -40,6 +40,18 @@ class RatingController extends Controller
             ['stars' => $data['stars'], 'comment' => $data['comment'] ?? null]
         );
 
+        if ($direction === 'customer_to_captain' && $order->assignment?->captain_user_id) {
+            $avg = Rating::query()
+                ->where('direction', 'customer_to_captain')
+                ->whereIn('order_id', \App\Models\Assignment::query()
+                    ->where('captain_user_id', $order->assignment->captain_user_id)
+                    ->select('order_id'))
+                ->avg('stars');
+            \App\Models\Captain::query()
+                ->where('user_id', $order->assignment->captain_user_id)
+                ->update(['rating_avg' => round((float) $avg, 2)]);
+        }
+
         return $this->ok([
             'direction' => $rating->direction,
             'stars' => $rating->stars,

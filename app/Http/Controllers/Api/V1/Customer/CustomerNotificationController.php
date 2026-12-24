@@ -18,7 +18,7 @@ class CustomerNotificationController extends Controller
         $rows = AppNotification::query()
             ->where('user_id', $request->user()->id)
             ->latest('id')
-            ->paginate((int) $request->input('per_page', 25));
+            ->paginate($this->perPage($request));
 
         return $this->paginated(
             $rows->through(fn (AppNotification $n) => [
@@ -34,6 +34,14 @@ class CustomerNotificationController extends Controller
 
     public function markRead(Request $request, int $notification, NotificationService $notifications): JsonResponse
     {
+        $owned = AppNotification::query()
+            ->where('user_id', $request->user()->id)
+            ->where('id', $notification)
+            ->exists();
+        if (! $owned) {
+            return $this->error('not_found', 'Notification not found', 404);
+        }
+
         $notifications->markRead($request->user(), $notification);
 
         return $this->ok(['read' => true]);

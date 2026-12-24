@@ -5,7 +5,7 @@ namespace App\Services\Withdrawals;
 use App\Models\BankAccount;
 use App\Models\Captain;
 use App\Models\EarningEntry;
-use App\Models\PlatformSetting;
+use App\Models\Setting;
 use App\Models\Withdrawal;
 use App\Services\Audit\AuditLogger;
 use Illuminate\Support\Facades\DB;
@@ -29,22 +29,26 @@ class WithdrawalService
             throw new InvalidArgumentException('Invalid amount');
         }
 
-        $minSar = (float) PlatformSetting::getValue('min_withdrawal_sar', '0');
+        $minSar = (float) Setting::getValue('min_withdrawal_sar', '0');
         if ($minSar > 0 && $amount < $minSar) {
             throw new InvalidArgumentException(sprintf('الحد الأدنى للسحب هو %.2f ر.س', $minSar));
         }
 
-        $requested = number_format($amount, 2, '.', '');
-        if (bccomp($requested, $this->availableSar($captain->user_id), 2) === 1) {
-            throw new InvalidArgumentException('Amount exceeds available earnings');
-        }
+        return DB::transaction(function () use ($captain, $bank, $amount) {
+            Captain::query()->where('user_id', $captain->user_id)->lockForUpdate()->first();
 
-        return Withdrawal::query()->create([
-            'captain_user_id' => $captain->user_id,
-            'bank_account_id' => $bank->id,
-            'amount_sar' => $amount,
-            'status' => 'requested',
-        ]);
+            $requested = number_format($amount, 2, '.', '');
+            if (bccomp($requested, $this->availableSar($captain->user_id), 2) === 1) {
+                throw new InvalidArgumentException('Amount exceeds available earnings');
+            }
+
+            return Withdrawal::query()->create([
+                'captain_user_id' => $captain->user_id,
+                'bank_account_id' => $bank->id,
+                'amount_sar' => $amount,
+                'status' => 'requested',
+            ]);
+        });
     }
 
     public function decide(Withdrawal $withdrawal, string $decision, int $adminId, ?string $reason = null): Withdrawal

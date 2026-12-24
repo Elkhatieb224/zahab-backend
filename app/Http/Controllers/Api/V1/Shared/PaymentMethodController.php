@@ -14,10 +14,10 @@ class PaymentMethodController extends Controller
         $cashEnabled = (bool) ($setting?->value_json['enabled'] ?? true);
 
         $methods = [
-            ['code' => 'mada', 'label_ar' => 'مدى', 'label_en' => 'Mada', 'enabled' => true],
-            ['code' => 'apple_pay', 'label_ar' => 'Apple Pay', 'label_en' => 'Apple Pay', 'enabled' => true],
-            ['code' => 'wallet', 'label_ar' => 'المحفظة', 'label_en' => 'Wallet', 'enabled' => true],
-            ['code' => 'cash', 'label_ar' => 'الدفع كاش عند الاستلام', 'label_en' => 'Cash on Delivery', 'enabled' => $cashEnabled],
+            ['code' => 'mada', 'capture_code' => 'mada', 'label_ar' => 'مدى', 'label_en' => 'Mada', 'enabled' => true, 'stub' => true],
+            ['code' => 'apple_pay', 'capture_code' => 'applePay', 'label_ar' => 'Apple Pay', 'label_en' => 'Apple Pay', 'enabled' => true, 'stub' => true],
+            ['code' => 'wallet', 'capture_code' => 'wallet', 'label_ar' => 'المحفظة', 'label_en' => 'Wallet', 'enabled' => true, 'stub' => true],
+            ['code' => 'cash', 'capture_code' => 'cash', 'label_ar' => 'الدفع كاش عند الاستلام', 'label_en' => 'Cash on Delivery', 'enabled' => $cashEnabled, 'stub' => false],
         ];
 
         $availableMethods = array_values(array_filter($methods, fn (array $m) => $m['enabled']));

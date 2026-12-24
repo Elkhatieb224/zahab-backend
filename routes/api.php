@@ -10,15 +10,22 @@ use App\Http\Controllers\Api\V1\Admin\TicketController as AdminTicketController;
 use App\Http\Controllers\Api\V1\Admin\WalletController as AdminWalletController;
 use App\Http\Controllers\Api\V1\Admin\WithdrawalController as AdminWithdrawalController;
 use App\Http\Controllers\Api\V1\Auth\MobileAuthController;
+use App\Http\Controllers\Api\V1\Captain\CaptainBankAccountController;
+use App\Http\Controllers\Api\V1\Captain\CaptainEarningsController;
 use App\Http\Controllers\Api\V1\Captain\CaptainInvoiceController;
+use App\Http\Controllers\Api\V1\Captain\CaptainRewardsController;
 use App\Http\Controllers\Api\V1\Captain\CaptainKycController;
+use App\Http\Controllers\Api\V1\Captain\CaptainLocationController;
 use App\Http\Controllers\Api\V1\Captain\CaptainOrderController;
 use App\Http\Controllers\Api\V1\Captain\CaptainStatusController;
 use App\Http\Controllers\Api\V1\Captain\CaptainWithdrawalController;
+use App\Http\Controllers\Api\V1\Customer\CustomerAddressController;
+use App\Http\Controllers\Api\V1\Customer\CustomerBannerController;
 use App\Http\Controllers\Api\V1\Customer\CustomerInvoiceController;
 use App\Http\Controllers\Api\V1\Customer\CustomerOrderController;
 use App\Http\Controllers\Api\V1\Customer\CustomerPaymentController;
 use App\Http\Controllers\Api\V1\Customer\CustomerNotificationController;
+use App\Http\Controllers\Api\V1\Customer\CustomerRentalLeadController;
 use App\Http\Controllers\Api\V1\Customer\CustomerWalletController;
 use App\Http\Controllers\Api\V1\Shared\OrderMessageController;
 use App\Http\Controllers\Api\V1\Shared\PaymentMethodController;
@@ -29,7 +36,7 @@ use Illuminate\Support\Facades\Route;
 Route::prefix('v1')->group(function () {
     Route::get('payment-methods', [PaymentMethodController::class, 'index']);
 
-    Route::prefix('auth')->group(function () {
+    Route::prefix('auth')->middleware('throttle:10,1')->group(function () {
         Route::post('otp/request', [MobileAuthController::class, 'requestOtp']);
         Route::post('otp/verify', [MobileAuthController::class, 'verifyOtp']);
         Route::post('login', [MobileAuthController::class, 'login']);
@@ -37,21 +44,34 @@ Route::prefix('v1')->group(function () {
         Route::post('password/forgot', [MobileAuthController::class, 'forgotPassword']);
         Route::post('password/reset', [MobileAuthController::class, 'resetPassword']);
         Route::post('token/refresh', [MobileAuthController::class, 'refresh']);
-        Route::middleware('auth:sanctum')->post('logout', [MobileAuthController::class, 'logout']);
+        Route::middleware(['auth:sanctum', 'mobile.user'])->post('logout', [MobileAuthController::class, 'logout']);
     });
 
-    Route::middleware('auth:sanctum')->group(function () {
+    Route::middleware(['auth:sanctum', 'mobile.user'])->group(function () {
         Route::get('me', [MobileAuthController::class, 'me']);
         Route::patch('me', [MobileAuthController::class, 'updateMe']);
+        Route::post('me/password', [MobileAuthController::class, 'changePassword']);
+        Route::post('me/delete', [MobileAuthController::class, 'deleteAccount']);
+        Route::get('support/tickets', [SupportTicketController::class, 'index']);
         Route::post('support/tickets', [SupportTicketController::class, 'store']);
+        Route::get('support/tickets/{ticket}', [SupportTicketController::class, 'show']);
+        Route::post('support/tickets/{ticket}/messages', [SupportTicketController::class, 'reply']);
 
-        Route::prefix('customer')->group(function () {
+        Route::prefix('customer')->middleware('mobile.user:customer')->group(function () {
+            Route::get('banners', [CustomerBannerController::class, 'index']);
+            Route::get('addresses', [CustomerAddressController::class, 'index']);
+            Route::post('addresses', [CustomerAddressController::class, 'store']);
+            Route::patch('addresses/{address}', [CustomerAddressController::class, 'update']);
+            Route::delete('addresses/{address}', [CustomerAddressController::class, 'destroy']);
+            Route::post('rental-leads', [CustomerRentalLeadController::class, 'store']);
             Route::get('orders', [CustomerOrderController::class, 'index']);
             Route::post('orders', [CustomerOrderController::class, 'store']);
             Route::get('orders/{order}', [CustomerOrderController::class, 'show']);
             Route::post('orders/{order}/cancel', [CustomerOrderController::class, 'cancel']);
             Route::get('orders/{order}/offers', [CustomerOrderController::class, 'offers']);
             Route::post('orders/{order}/offers/{offer}/accept', [CustomerOrderController::class, 'acceptOffer']);
+            Route::get('orders/{order}/location', [CustomerOrderController::class, 'location']);
+            Route::get('orders/{order}/delivery-code', [CustomerOrderController::class, 'deliveryCode']);
             Route::get('orders/{order}/invoice', [CustomerInvoiceController::class, 'show']);
             Route::post('orders/{order}/invoice/decision', [CustomerInvoiceController::class, 'decide']);
             Route::post('orders/{order}/payments', [CustomerPaymentController::class, 'store']);
@@ -63,12 +83,17 @@ Route::prefix('v1')->group(function () {
             Route::post('notifications/{notification}/read', [CustomerNotificationController::class, 'markRead']);
         });
 
-        Route::prefix('captain')->group(function () {
+        Route::prefix('captain')->middleware('mobile.user:captain')->group(function () {
             Route::get('kyc', [CaptainKycController::class, 'show']);
             Route::post('kyc', [CaptainKycController::class, 'store']);
             Route::post('kyc/resubmit', [CaptainKycController::class, 'resubmit']);
             Route::get('orders/demand', [CaptainOrderController::class, 'demand']);
+            Route::get('orders/current', [CaptainOrderController::class, 'current']);
+            Route::get('orders', [CaptainOrderController::class, 'index']);
+            Route::get('orders/{order}', [CaptainOrderController::class, 'show']);
             Route::post('orders/{order}/offers', [CaptainOrderController::class, 'submitOffer']);
+            Route::post('orders/{order}/location', [CaptainLocationController::class, 'store']);
+            Route::get('offers', [CaptainOrderController::class, 'myOffers']);
             Route::post('offers/{offer}/withdraw', [CaptainOrderController::class, 'withdrawOffer']);
             Route::post('presence', [CaptainOrderController::class, 'presence']);
             Route::post('orders/{order}/invoice', [CaptainInvoiceController::class, 'store']);
@@ -79,6 +104,12 @@ Route::prefix('v1')->group(function () {
             Route::get('orders/{order}/messages', [OrderMessageController::class, 'index']);
             Route::post('orders/{order}/messages', [OrderMessageController::class, 'store']);
             Route::post('orders/{order}/rating', [RatingController::class, 'store']);
+            Route::get('earnings', [CaptainEarningsController::class, 'index']);
+            Route::get('rewards', [CaptainRewardsController::class, 'index']);
+            Route::get('bank-account', [CaptainBankAccountController::class, 'show']);
+            Route::patch('bank-account', [CaptainBankAccountController::class, 'update']);
+            Route::get('notifications', [CustomerNotificationController::class, 'index']);
+            Route::post('notifications/{notification}/read', [CustomerNotificationController::class, 'markRead']);
             Route::get('withdrawals', [CaptainWithdrawalController::class, 'index']);
             Route::post('withdrawals', [CaptainWithdrawalController::class, 'store']);
         });
@@ -161,4 +192,3 @@ Route::prefix('v1')->group(function () {
         });
     });
 });
-

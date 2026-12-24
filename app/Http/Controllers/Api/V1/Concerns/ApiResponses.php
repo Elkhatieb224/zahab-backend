@@ -11,6 +11,11 @@ trait ApiResponses
         return response()->json(['data' => $data], $status);
     }
 
+    protected function perPage(\Illuminate\Http\Request $request, int $default = 25, int $max = 100): int
+    {
+        return min($max, max(1, (int) $request->input('per_page', $default)));
+    }
+
     protected function paginated($paginator): JsonResponse
     {
         return response()->json([

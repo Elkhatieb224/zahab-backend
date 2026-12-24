@@ -4,6 +4,7 @@ use App\Http\Middleware\EnsureAdminActive;
 use App\Http\Middleware\EnsureAdminApiActor;
 use App\Http\Middleware\EnsureAdminAuthenticated;
 use App\Http\Middleware\EnsureAdminPermission;
+use App\Http\Middleware\EnsureMobileUser;
 use App\Http\Middleware\SetAdminLocale;
 use App\Http\Middleware\ShareAdminPermissions;
 use Illuminate\Foundation\Application;
@@ -27,6 +28,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'admin.permission' => EnsureAdminPermission::class,
             'admin.share' => ShareAdminPermissions::class,
             'admin.locale' => SetAdminLocale::class,
+            'mobile.user' => EnsureMobileUser::class,
         ]);
 
         $middleware->redirectGuestsTo(function (Request $request) {

@@ -64,4 +64,19 @@ class SupportTicket extends Model
     {
         return $this->belongsTo(Order::class);
     }
+
+    public function resolveRouteBinding($value, $field = null)
+    {
+        if ($field !== null) {
+            return parent::resolveRouteBinding($value, $field);
+        }
+
+        if (is_numeric($value)) {
+            return static::query()->where(function ($q) use ($value): void {
+                $q->where('id', (int) $value)->orWhere('public_id', $value);
+            })->firstOrFail();
+        }
+
+        return static::query()->where('public_id', $value)->firstOrFail();
+    }
 }

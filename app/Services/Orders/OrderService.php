@@ -7,11 +7,14 @@ use App\Domain\Orders\OrderStatus;
 use App\Domain\Orders\ServiceType;
 use App\Models\Assignment;
 use App\Models\Captain;
+use App\Models\Offer;
 use App\Models\Order;
 use App\Models\OrderLocation;
 use App\Models\OrderStatusHistory;
+use App\Models\User;
 use App\Services\Audit\AuditLogger;
 use App\Services\Earnings\EarningService;
+use App\Services\Notifications\NotificationService;
 use App\Services\Pricing\PricingService;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -23,6 +26,7 @@ class OrderService
         private readonly AuditLogger $audit,
         private readonly EarningService $earnings,
         private readonly PricingService $pricing,
+        private readonly NotificationService $notifications,
     ) {}
 
     /**
@@ -45,7 +49,9 @@ class OrderService
         $activeRule = $this->pricing->resolveRule($areaId, $serviceType->value);
         $snapshot = $this->pricing->snapshot($activeRule);
 
-        return DB::transaction(function () use ($customerUserId, $serviceType, $payload, $title, $couponCode, $extra, $areaId, $snapshot) {
+        $locations = $this->extractLocations($payload, $extra);
+
+        return DB::transaction(function () use ($customerUserId, $serviceType, $payload, $title, $couponCode, $extra, $areaId, $snapshot, $locations) {
             $order = Order::query()->create(array_merge([
                 'customer_user_id' => $customerUserId,
                 'service_type' => $serviceType->value,
@@ -57,7 +63,7 @@ class OrderService
                 'offers_count' => 0,
                 'pricing_snapshot_json' => $snapshot,
                 'status_changed_at' => now(),
-            ], array_intersect_key($extra, array_flip([
+            ], $locations, array_intersect_key($extra, array_flip([
                 'pickup_address', 'pickup_lat', 'pickup_lng',
                 'delivery_address', 'delivery_lat', 'delivery_lng',
                 'purchases_amount_sar', 'delivery_fee_sar', 'discount_sar', 'tax_sar',
@@ -88,10 +94,22 @@ class OrderService
             throw new InvalidArgumentException('Cannot cancel terminal order');
         }
 
-        return DB::transaction(function () use ($order, $status, $actor, $reason, $adminId) {
-            $before = $order->only(['status', 'cancel_reason', 'cancelled_by_actor']);
+        return DB::transaction(function () use ($order, $actor, $reason, $adminId, $force) {
+            $locked = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $status = OrderStatus::from($locked->status);
 
-            $order->fill([
+            if ($actor === 'customer' && ! $this->stateMachine->customerMayCancel($status)) {
+                throw new InvalidArgumentException('Customer cannot cancel after pickup');
+            }
+            if (! $force) {
+                $this->stateMachine->assertTransition($status, OrderStatus::Cancelled);
+            } elseif (! $this->stateMachine->adminMayForce($status, OrderStatus::Cancelled)) {
+                throw new InvalidArgumentException('Cannot cancel terminal order');
+            }
+
+            $before = $locked->only(['status', 'cancel_reason', 'cancelled_by_actor']);
+
+            $locked->fill([
                 'status' => OrderStatus::Cancelled->value,
                 'cancel_reason' => $reason,
                 'cancelled_by_actor' => $actor,
@@ -99,11 +117,28 @@ class OrderService
                 'status_changed_at' => now(),
             ])->save();
 
-            $this->recordHistory($order, $status->value, OrderStatus::Cancelled->value, $actor, $adminId, $reason);
+            Offer::query()
+                ->where('order_id', $locked->id)
+                ->where('status', 'pending')
+                ->update(['status' => 'rejected']);
 
-            if ($order->assignment) {
-                Captain::query()->where('user_id', $order->assignment->captain_user_id)->increment('cancelled_orders_count');
+            $this->recordHistory($locked, $status->value, OrderStatus::Cancelled->value, $actor, $adminId, $reason);
+
+            $locked->loadMissing('assignment');
+            if ($locked->assignment) {
+                Captain::query()->where('user_id', $locked->assignment->captain_user_id)->increment('cancelled_orders_count');
+                $captainUser = User::query()->find($locked->assignment->captain_user_id);
+                if ($captainUser) {
+                    $this->notifications->notifyUser($captainUser, 'أُلغي الطلب', 'أُلغي الطلب المعيَّن لك.', 'orders', ['order_id' => $locked->public_id]);
+                }
             }
+
+            $customer = User::query()->find($locked->customer_user_id);
+            if ($customer && $actor !== 'customer') {
+                $this->notifications->notifyUser($customer, 'أُلغي الطلب', 'تم إلغاء طلبك.', 'orders', ['order_id' => $locked->public_id]);
+            }
+
+            $order = $locked;
 
             $this->audit->log(
                 action: 'order.cancel',
@@ -132,6 +167,17 @@ class OrderService
         }
 
         return DB::transaction(function () use ($order, $from, $to, $adminId, $reason, $force) {
+            $locked = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $from = OrderStatus::from($locked->status);
+            if ($force) {
+                if (! $this->stateMachine->adminMayForce($from, $to)) {
+                    throw new InvalidArgumentException('Forced transition not allowed');
+                }
+            } else {
+                $this->stateMachine->assertTransition($from, $to);
+            }
+
+            $order = $locked;
             $before = ['status' => $from->value];
             $attrs = [
                 'status' => $to->value,
@@ -182,6 +228,17 @@ class OrderService
                 reason: $reason,
                 actorAdminId: $adminId,
             );
+
+            $customer = User::query()->find($order->customer_user_id);
+            if ($customer) {
+                $this->notifications->notifyUser(
+                    $customer,
+                    'تحديث حالة الطلب',
+                    'أصبحت حالة طلبك: '.$to->labelAr(),
+                    'orders',
+                    ['order_id' => $order->public_id, 'status' => $to->value],
+                );
+            }
 
             return $order->refresh();
         });
@@ -308,6 +365,99 @@ class OrderService
             'recorded_at' => now(),
             'created_at' => now(),
         ]);
+    }
+
+    public function recordCaptainLocation(
+        Order $order,
+        int $captainUserId,
+        float $lat,
+        float $lng,
+        ?float $heading = null,
+        ?float $speedKmh = null,
+        ?\DateTimeInterface $recordedAt = null,
+    ): OrderLocation {
+        $order->loadMissing('assignment');
+        if (! $order->assignment || (int) $order->assignment->captain_user_id !== $captainUserId) {
+            throw new InvalidArgumentException('Not your assignment');
+        }
+
+        $status = OrderStatus::from($order->status);
+        if ($status->isTerminal() || $status === OrderStatus::WaitingOffers) {
+            throw new InvalidArgumentException('Location updates are not allowed for this order status');
+        }
+
+        $at = $recordedAt ? \Carbon\Carbon::parse($recordedAt) : now();
+        if ($at->gt(now()->addSeconds(30))) {
+            throw new InvalidArgumentException('Location timestamp is in the future');
+        }
+
+        $maxAge = (int) config('zahab.location_max_age_seconds', 120);
+        if ($at->lt(now()->subSeconds($maxAge))) {
+            throw new InvalidArgumentException('Location update is too old');
+        }
+
+        $latest = OrderLocation::query()
+            ->where('order_id', $order->id)
+            ->orderByDesc('recorded_at')
+            ->first();
+
+        if ($latest && $latest->recorded_at && $at->lte($latest->recorded_at)) {
+            throw new InvalidArgumentException('Stale location update');
+        }
+
+        $minInterval = (int) config('zahab.location_min_interval_seconds', 5);
+        if ($latest && $latest->recorded_at && $latest->recorded_at->gt(now()->subSeconds($minInterval))) {
+            $latest->fill([
+                'lat' => $lat,
+                'lng' => $lng,
+                'heading' => $heading,
+                'speed_kmh' => $speedKmh,
+                'recorded_at' => $at,
+            ])->save();
+
+            return $latest->refresh();
+        }
+
+        return OrderLocation::query()->create([
+            'order_id' => $order->id,
+            'captain_user_id' => $captainUserId,
+            'lat' => $lat,
+            'lng' => $lng,
+            'heading' => $heading,
+            'speed_kmh' => $speedKmh,
+            'recorded_at' => $at,
+            'created_at' => now(),
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $extra
+     * @return array<string, mixed>
+     */
+    private function extractLocations(array $payload, array $extra): array
+    {
+        $pick = function (array $keys) use ($payload, $extra): mixed {
+            foreach ($keys as $key) {
+                if (array_key_exists($key, $extra) && $extra[$key] !== null && $extra[$key] !== '') {
+                    return $extra[$key];
+                }
+                if (array_key_exists($key, $payload) && $payload[$key] !== null && $payload[$key] !== '') {
+                    return $payload[$key];
+                }
+            }
+
+            return null;
+        };
+
+        return array_filter([
+            'pickup_address' => $pick(['pickup_address', 'from_address', 'store_address']),
+            'pickup_lat' => $pick(['pickup_lat', 'from_lat']),
+            'pickup_lng' => $pick(['pickup_lng', 'from_lng']),
+            'delivery_address' => $pick(['delivery_address', 'to_address', 'dropoff_address']),
+            'delivery_lat' => $pick(['delivery_lat', 'to_lat', 'dropoff_lat']),
+            'delivery_lng' => $pick(['delivery_lng', 'to_lng', 'dropoff_lng']),
+        ], fn ($value) => $value !== null);
     }
 
     public function recordHistory(Order $order, ?string $from, string $to, string $actorType, ?int $actorId, ?string $reason = null): void

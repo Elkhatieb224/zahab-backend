@@ -3,7 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
-use App\Models\PlatformSetting;
+use App\Models\Setting;
 use App\Models\Withdrawal;
 use App\Services\Audit\AuditLogger;
 use App\Services\Withdrawals\WithdrawalService;
@@ -18,7 +18,7 @@ class WithdrawalController extends Controller
     {
         return view('admin.withdrawals.index', [
             'withdrawals' => Withdrawal::query()->with(['captain', 'bankAccount'])->latest('id')->paginate(25),
-            'minWithdrawalSar' => (float) PlatformSetting::getValue('min_withdrawal_sar', '50.00'),
+            'minWithdrawalSar' => (float) Setting::getValue('min_withdrawal_sar', '50.00'),
         ]);
     }
 
@@ -28,10 +28,10 @@ class WithdrawalController extends Controller
             'min_withdrawal_sar' => ['required', 'numeric', 'min:0', 'max:100000'],
         ]);
 
-        $before = PlatformSetting::getValue('min_withdrawal_sar', '50.00');
+        $before = Setting::getValue('min_withdrawal_sar', '50.00');
         $after = number_format((float) $data['min_withdrawal_sar'], 2, '.', '');
 
-        PlatformSetting::setValue(
+        Setting::setValue(
             key: 'min_withdrawal_sar',
             value: $after,
             group: 'finance',

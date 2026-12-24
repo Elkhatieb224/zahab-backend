@@ -71,6 +71,17 @@ class PaymentService
         }
 
         return DB::transaction(function () use ($customer, $order, $method, $totalCapture, $purchases, $deliveryFee, $idempotencyKey) {
+            $locked = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $alreadyCaptured = Payment::query()
+                ->where('order_id', $locked->id)
+                ->where('purpose', 'order')
+                ->where('status', 'captured')
+                ->exists();
+            if ($alreadyCaptured) {
+                throw new InvalidArgumentException('Order already has a captured payment');
+            }
+            $order = $locked;
+
             $payment = Payment::query()->create([
                 'customer_user_id' => $customer->id,
                 'order_id' => $order->id,

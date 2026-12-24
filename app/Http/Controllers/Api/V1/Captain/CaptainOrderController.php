@@ -19,33 +19,115 @@ class CaptainOrderController extends Controller
 {
     use ApiResponses;
 
-    public function demand(Request $request): JsonResponse
+    public function demand(Request $request, OfferService $offers): JsonResponse
     {
-        /** @var User $user */
-        $user = $request->user();
-        $captain = $user->captain;
-        if (! $captain || ! $captain->isApproved()) {
-            return $this->error('forbidden', 'Approved captain required', 403);
+        $captain = $this->approvedCaptain($request);
+        if ($captain instanceof JsonResponse) {
+            return $captain;
         }
 
-        $vehicleClass = $captain->vehicle_class;
-        $serviceTypes = array_map(
-            fn (ServiceType $t) => $t->value,
-            array_values(array_filter(
-                ServiceType::orderable(),
-                fn (ServiceType $t) => $t->vehicleClass() === $vehicleClass
-            ))
-        );
+        $offers->expireStaleWaitingOrders();
+
+        $serviceTypes = $this->serviceTypesFor($captain->vehicle_class);
 
         $orders = Order::query()
+            ->with(['customerProfile'])
             ->where('status', OrderStatus::WaitingOffers->value)
             ->whereIn('service_type', $serviceTypes)
             ->latest('id')
-            ->paginate((int) $request->input('per_page', 25));
+            ->paginate($this->perPage($request));
 
         return $this->paginated(
             $orders->through(fn (Order $o) => (new OrderResource($o))->resolve())
         );
+    }
+
+    public function index(Request $request): JsonResponse
+    {
+        $captain = $this->approvedCaptain($request);
+        if ($captain instanceof JsonResponse) {
+            return $captain;
+        }
+
+        $tab = $request->string('tab', 'active')->toString();
+        $query = Order::query()
+            ->with(['assignment.captainProfile', 'latestLocation', 'customerProfile'])
+            ->whereHas('assignment', fn ($q) => $q->where('captain_user_id', $captain->user_id))
+            ->latest('id');
+
+        $query->when($tab === 'completed', fn ($q) => $q->where('status', 'delivered'))
+            ->when($tab === 'cancelled', fn ($q) => $q->where('status', 'cancelled'))
+            ->when($tab === 'history', fn ($q) => $q->whereIn('status', ['delivered', 'cancelled']))
+            ->when($tab === 'active', fn ($q) => $q->whereIn('status', ['offerSelected', 'pickedUp', 'onTheWay']));
+
+        return $this->paginated(
+            $query->paginate($this->perPage($request))
+                ->through(fn (Order $o) => (new OrderResource($o))->resolve())
+        );
+    }
+
+    public function current(Request $request): JsonResponse
+    {
+        $captain = $this->approvedCaptain($request);
+        if ($captain instanceof JsonResponse) {
+            return $captain;
+        }
+
+        $order = Order::query()
+            ->with(['assignment.captainProfile', 'latestLocation', 'customerProfile.user', 'offers', 'invoice'])
+            ->whereHas('assignment', fn ($q) => $q->where('captain_user_id', $captain->user_id)->where('status', 'active'))
+            ->whereIn('status', ['offerSelected', 'pickedUp', 'onTheWay'])
+            ->latest('id')
+            ->first();
+
+        return $this->ok($order ? new OrderResource($order) : null);
+    }
+
+    public function show(Request $request, Order $order): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        $captain = $user->captain;
+        if (! $captain) {
+            return $this->error('forbidden', 'Captain required', 403);
+        }
+
+        $order->load(['assignment.captainProfile', 'latestLocation', 'customerProfile.user', 'offers', 'invoice']);
+
+        $assigned = $order->assignment && (int) $order->assignment->captain_user_id === (int) $user->id;
+        $openForBid = $order->status === OrderStatus::WaitingOffers->value
+            && $captain->isApproved()
+            && in_array($order->service_type, $this->serviceTypesFor($captain->vehicle_class), true);
+
+        if (! $assigned && ! $openForBid) {
+            return $this->error('forbidden', 'Not allowed', 403);
+        }
+
+        return $this->ok(new OrderResource($order));
+    }
+
+    public function myOffers(Request $request): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        if (! $user->captain) {
+            return $this->error('forbidden', 'Captain required', 403);
+        }
+
+        $rows = Offer::query()
+            ->with('order')
+            ->where('captain_user_id', $user->id)
+            ->latest('id')
+            ->paginate($this->perPage($request));
+
+        return $this->paginated($rows->through(function (Offer $offer) {
+            $payload = (new OfferResource($offer))->resolve();
+            $payload['order_id'] = $offer->order?->public_id;
+            $payload['order_status'] = $offer->order?->status;
+            $payload['order_title'] = $offer->order?->title;
+
+            return $payload;
+        }));
     }
 
     public function submitOffer(Request $request, Order $order, OfferService $offers): JsonResponse
@@ -99,6 +181,38 @@ class CaptainOrderController extends Controller
 
     public function presence(Request $request): JsonResponse
     {
+        $captain = $this->approvedCaptain($request);
+        if ($captain instanceof JsonResponse) {
+            return $captain;
+        }
+
+        $data = $request->validate([
+            'presence' => ['required', 'in:online,offline'],
+            'lat' => ['nullable', 'numeric', 'between:-90,90'],
+            'lng' => ['nullable', 'numeric', 'between:-180,180'],
+        ]);
+
+        $captain->update(['presence' => $data['presence']]);
+
+        return $this->ok(['presence' => $captain->presence]);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function serviceTypesFor(string $vehicleClass): array
+    {
+        return array_map(
+            fn (ServiceType $t) => $t->value,
+            array_values(array_filter(
+                ServiceType::orderable(),
+                fn (ServiceType $t) => $t->vehicleClass() === $vehicleClass
+            ))
+        );
+    }
+
+    private function approvedCaptain(Request $request): \App\Models\Captain|JsonResponse
+    {
         /** @var User $user */
         $user = $request->user();
         $captain = $user->captain;
@@ -106,12 +220,6 @@ class CaptainOrderController extends Controller
             return $this->error('forbidden', 'Approved captain required', 403);
         }
 
-        $data = $request->validate([
-            'presence' => ['required', 'in:online,offline'],
-        ]);
-
-        $captain->update(['presence' => $data['presence']]);
-
-        return $this->ok(['presence' => $captain->presence]);
+        return $captain;
     }
 }

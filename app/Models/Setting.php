@@ -46,6 +46,48 @@ class Setting extends Model
         return $this->belongsTo(AdminUser::class, 'updated_by');
     }
 
+    /**
+     * Read a platform setting from the existing settings table.
+     * Values may be stored as a scalar, or as ['value' => ...].
+     */
+    public static function getValue(string $key, mixed $default = null): mixed
+    {
+        $row = static::query()->find($key);
+        if (! $row) {
+            return $default;
+        }
+
+        $json = $row->value_json;
+        if (is_array($json) && array_key_exists('value', $json)) {
+            return $json['value'];
+        }
+
+        return $json ?? $default;
+    }
+
+    public static function setValue(
+        string $key,
+        mixed $value,
+        string $group = 'general',
+        ?string $type = null,
+        ?int $adminId = null,
+    ): self {
+        $payload = is_array($value) ? $value : ['value' => $value];
+        if ($type !== null) {
+            $payload['type'] = $type;
+        }
+
+        return static::query()->updateOrCreate(
+            ['key' => $key],
+            [
+                'group' => $group,
+                'value_json' => $payload,
+                'updated_by' => $adminId,
+                'updated_at' => now(),
+            ]
+        );
+    }
+
     public function setSecretValue(?string $plain): void
     {
         $this->is_secret = true;

@@ -55,7 +55,7 @@ class FinanceApiController extends Controller
             return $this->error('invalid_reward', $e->getMessage(), 422);
         }
 
-        return $this->created($created);
+        return $this->ok($created, 201);
     }
 
     public function applyDeduction(Request $request, RewardPenaltyService $service): JsonResponse
@@ -75,7 +75,7 @@ class FinanceApiController extends Controller
             return $this->error('invalid_deduction', $e->getMessage(), 422);
         }
 
-        return $this->created($created);
+        return $this->ok($created, 201);
     }
 
     public function reverseReward(Request $request, DriverReward $reward, RewardPenaltyService $service): JsonResponse
@@ -120,7 +120,7 @@ class FinanceApiController extends Controller
             return $this->error('settlement_failed', $e->getMessage(), 422);
         }
 
-        return $this->created($settlement);
+        return $this->ok($settlement, 201);
     }
 
     public function approveSettlement(Request $request, DriverSettlement $settlement, SettlementService $settlements): JsonResponse
@@ -140,7 +140,7 @@ class FinanceApiController extends Controller
         ]);
 
         try {
-            return $this->created($settlements->executePayout($settlement, $data['transfer_reference'], (int) $request->user()->id, null, $data['notes'] ?? null));
+            return $this->ok($settlements->executePayout($settlement, $data['transfer_reference'], (int) $request->user()->id, null, $data['notes'] ?? null), 201);
         } catch (InvalidArgumentException $e) {
             return $this->error('payout_failed', $e->getMessage(), 422);
         }
@@ -158,7 +158,7 @@ class FinanceApiController extends Controller
         $order = Order::query()->findOrFail($data['order_id']);
 
         try {
-            return $this->created($refunds->request($order, (float) $data['amount_sar'], $data['reason'], $data['destination'], (int) $request->user()->id));
+            return $this->ok($refunds->request($order, (float) $data['amount_sar'], $data['reason'], $data['destination'], (int) $request->user()->id), 201);
         } catch (InvalidArgumentException $e) {
             return $this->error('refund_failed', $e->getMessage(), 422);
         }

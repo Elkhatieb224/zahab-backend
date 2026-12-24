@@ -14,26 +14,34 @@ class SupportService
 {
     public function __construct(private readonly AuditLogger $audit) {}
 
-    public function open(User $user, string $subject, string $body, ?int $orderId = null): SupportTicket
+    public function open(User $user, string $subject, string $body, int|string|null $orderId = null): SupportTicket
     {
         if (! in_array($user->actor_type, ['customer', 'captain'], true)) {
             throw new InvalidArgumentException('Only customers and captains can open tickets');
         }
 
-        if ($orderId !== null) {
-            $order = Order::query()->find($orderId);
+        $resolvedOrderId = null;
+        if ($orderId !== null && $orderId !== '') {
+            $order = is_numeric($orderId)
+                ? Order::query()->where(function ($q) use ($orderId) {
+                    $q->where('id', (int) $orderId)->orWhere('public_id', (string) $orderId);
+                })->first()
+                : Order::query()->where('public_id', (string) $orderId)->first();
             if (! $order) {
                 throw new InvalidArgumentException('Order not found');
             }
+            $order->loadMissing('assignment');
             if ($user->actor_type === 'customer' && (int) $order->customer_user_id !== (int) $user->id) {
                 throw new InvalidArgumentException('Order does not belong to customer');
             }
             if ($user->actor_type === 'captain' && (int) $order->assignment?->captain_user_id !== (int) $user->id) {
                 throw new InvalidArgumentException('Order is not assigned to this captain');
             }
+            $resolvedOrderId = $order->id;
         }
 
-        return DB::transaction(function () use ($user, $subject, $body, $orderId) {
+        return DB::transaction(function () use ($user, $subject, $body, $resolvedOrderId) {
+            $orderId = $resolvedOrderId;
             $ticket = SupportTicket::query()->create([
                 'source' => $user->actor_type,
                 'opener_user_id' => $user->id,

@@ -47,6 +47,18 @@ class Order extends Model
         'on_the_way_at',
         'completed_at',
         'cancelled_at',
+        'delivery_code_hash',
+        'delivery_code_cipher',
+        'delivery_code_expires_at',
+        'delivery_code_attempts',
+        'delivery_code_used_at',
+        'delivery_code_verified_at',
+        'delivery_verification_result',
+    ];
+
+    protected $hidden = [
+        'delivery_code_hash',
+        'delivery_code_cipher',
     ];
 
     protected function casts(): array
@@ -73,6 +85,10 @@ class Order extends Model
             'on_the_way_at' => 'datetime',
             'completed_at' => 'datetime',
             'cancelled_at' => 'datetime',
+            'delivery_code_expires_at' => 'datetime',
+            'delivery_code_used_at' => 'datetime',
+            'delivery_code_verified_at' => 'datetime',
+            'delivery_code_attempts' => 'integer',
         ];
     }
 
@@ -86,6 +102,27 @@ class Order extends Model
                 $order->status_changed_at = now();
             }
         });
+    }
+
+    /**
+     * Mobile APIs address orders by public_id. Numeric ids remain accepted
+     * so existing admin tools and older tests keep working.
+     */
+    public function resolveRouteBinding($value, $field = null)
+    {
+        if ($field !== null) {
+            return parent::resolveRouteBinding($value, $field);
+        }
+
+        $query = static::query();
+
+        if (is_numeric($value)) {
+            return $query->where(function ($inner) use ($value): void {
+                $inner->where('id', (int) $value)->orWhere('public_id', $value);
+            })->firstOrFail();
+        }
+
+        return $query->where('public_id', $value)->firstOrFail();
     }
 
     public function customer(): BelongsTo
