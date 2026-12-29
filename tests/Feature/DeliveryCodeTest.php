@@ -183,6 +183,36 @@ class DeliveryCodeTest extends TestCase
         $this->assertSame('onTheWay', Order::query()->where('public_id', $orderId)->value('status'));
     }
 
+    public function test_paid_order_can_skip_the_code_after_five_minutes(): void
+    {
+        [, $captain, $orderId] = $this->tripReadyForDelivery();
+        Order::query()->where('public_id', $orderId)->update([
+            'payment_status' => 'captured',
+            'status_changed_at' => now()->subMinutes(5),
+        ]);
+
+        Sanctum::actingAs($captain);
+        $this->postJson("/api/v1/captain/orders/{$orderId}/delivered")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'delivered');
+
+        $this->assertSame('skipped_paid', Order::query()->where('public_id', $orderId)->value('delivery_verification_result'));
+    }
+
+    public function test_paid_order_still_needs_the_code_before_five_minutes(): void
+    {
+        [, $captain, $orderId] = $this->tripReadyForDelivery();
+        Order::query()->where('public_id', $orderId)->update([
+            'payment_status' => 'captured',
+            'status_changed_at' => now()->subMinutes(4),
+        ]);
+
+        Sanctum::actingAs($captain);
+        $this->postJson("/api/v1/captain/orders/{$orderId}/delivered")
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'delivery_code_required');
+    }
+
     public function test_delivery_without_code_is_rejected(): void
     {
         [, $captain, $orderId] = $this->tripReadyForDelivery();
@@ -210,6 +240,12 @@ class DeliveryCodeTest extends TestCase
         $second->assertStatus(422);
         $this->assertSame('delivered', Order::query()->where('public_id', $orderId)->value('status'));
         $this->assertSame(1, EarningEntry::query()->count());
+
+        Sanctum::actingAs($captain);
+        $this->getJson("/api/v1/captain/orders/{$orderId}")
+            ->assertOk()
+            ->assertJsonPath('data.id', $orderId)
+            ->assertJsonPath('data.status', 'delivered');
     }
 
     /**

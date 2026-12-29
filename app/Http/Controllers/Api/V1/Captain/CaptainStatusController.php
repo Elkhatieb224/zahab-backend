@@ -71,12 +71,16 @@ class CaptainStatusController extends Controller
 
     private function deliver(Request $request, Order $order, DeliveryCodeService $codes, ?string $code): JsonResponse
     {
-        if ($code === null || trim($code) === '') {
+        $captainId = (int) $request->user()->id;
+        $missing = $code === null || trim($code) === '';
+        if ($missing && ! $codes->canSkip($order)) {
             return $this->error('delivery_code_required', 'رمز التسليم مطلوب', 422);
         }
 
         try {
-            $order = $codes->confirm($order, (int) $request->user()->id, $code);
+            $order = $missing
+                ? $codes->confirmWithoutCode($order, $captainId)
+                : $codes->confirm($order, $captainId, $code);
         } catch (\InvalidArgumentException $e) {
             return $this->error(
                 $this->deliveryErrorCode($e->getMessage()),
@@ -111,6 +115,7 @@ class CaptainStatusController extends Controller
             'Delivery code attempts exceeded' => 'تم تجاوز عدد محاولات رمز التسليم',
             'Order is not ready for delivery' => 'حالة الطلب لا تسمح بالتسليم',
             'Delivery code is missing' => 'رمز التسليم غير متاح لهذا الطلب',
+            'Delivery code is required' => 'رمز التسليم مطلوب',
             default => 'تعذر تأكيد التسليم',
         };
     }

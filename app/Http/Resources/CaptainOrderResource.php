@@ -21,6 +21,12 @@ class CaptainOrderResource extends OrderResource
             'name' => $this->customerProfile?->full_name,
             'phone' => $isActive ? $this->customerProfile?->user?->phone : null,
         ];
+        $wait = max(1, (int) config('zahab.delivery_code_skip_after_minutes', 5));
+        $order['delivery_code_skippable'] = $isActive
+            && $this->payment_status === 'captured'
+            && $this->status === 'onTheWay'
+            && $this->status_changed_at !== null
+            && $this->status_changed_at->lte(now()->subMinutes($wait));
 
         return $order;
     }

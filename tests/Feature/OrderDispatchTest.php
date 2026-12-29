@@ -36,17 +36,36 @@ class OrderDispatchTest extends TestCase
         $this->captain(1, ['last_location_at' => now()->subMinutes(31)]);
         $this->captain(1, ['presence' => 'offline']);
         $this->captain(1, ['kyc_status' => 'in_review']);
-        $this->captain(1, ['vehicle_class' => 'car']);
+        $car = $this->captain(1, ['vehicle_class' => 'car']);
         $this->captain(1, ['last_lat' => null, 'last_lng' => null, 'last_location_at' => null]);
         $this->captain(1)->update(['status' => 'suspended']);
 
         $order = $this->createOrder($this->customer());
 
-        $this->assertSame([$near->id, $edge->id], $this->recipients($order));
-        $this->assertSame(2, AppNotification::query()->where('category', 'new_order')->count());
+        $this->assertSame([$car->id, $near->id, $edge->id], $this->recipients($order));
+        $this->assertSame(3, AppNotification::query()->where('category', 'new_order')->count());
         $recipient = OrderSearchRecipient::query()->where('captain_user_id', $near->id)->sole();
         $this->assertEqualsWithDelta(3.0, (float) $recipient->distance_km, 0.01);
         $this->assertNotNull($recipient->notification_id);
+    }
+
+    public function test_car_captains_receive_every_order_and_bikes_skip_car_orders(): void
+    {
+        $bike = $this->captain(1);
+        $car = $this->captain(1, ['vehicle_class' => 'car']);
+        $customer = $this->customer();
+
+        $parcel = $this->createOrder($customer);
+        $this->assertEqualsCanonicalizing([$bike->id, $car->id], $this->recipients($parcel));
+        $this->as($car)->getJson('/api/v1/captain/orders/demand')->assertOk()->assertJsonCount(1, 'data');
+        $this->offer($car, $parcel)->assertCreated();
+
+        $ride = $this->createOrder($customer, 'carPeople');
+        $this->assertSame([$car->id], $this->recipients($ride));
+        $bikeDemand = $this->as($bike)->getJson('/api/v1/captain/orders/demand')->assertOk()->json('data');
+        $this->assertSame([$parcel->public_id], array_column($bikeDemand, 'id'));
+        $this->offer($bike, $ride)->assertStatus(422);
+        $this->as($car)->getJson('/api/v1/captain/orders/demand')->assertOk()->assertJsonCount(2, 'data');
     }
 
     public function test_the_circle_widens_by_stage_up_to_the_maximum(): void

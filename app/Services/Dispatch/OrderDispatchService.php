@@ -189,6 +189,47 @@ class OrderDispatchService
             ->whereHas('order', fn ($q) => $q->where('customer_user_id', $customerUserId))
             ->pluck('id')
             ->each(fn (int $id) => $this->guarded(fn () => $this->expire($id), $id));
+
+        $this->closeAbandonedSearches($customerUserId);
+    }
+
+    /**
+     * Waiting orders whose search window ended without an open attempt must leave the current list.
+     */
+    private function closeAbandonedSearches(int $customerUserId): void
+    {
+        $window = (int) $this->settings->all()['offer_window_minutes'];
+        $orders = Order::query()
+            ->where('customer_user_id', $customerUserId)
+            ->whereIn('status', [OrderStatus::WaitingOffers->value, 'waiting_offers'])
+            ->where('created_at', '<=', now()->subMinutes($window))
+            ->whereDoesntHave('searchAttempts', function ($query) {
+                $query->where('status', OrderSearchAttempt::SEARCHING)
+                    ->where('expires_at', '>', now());
+            })
+            ->limit(self::BATCH)
+            ->get();
+
+        foreach ($orders as $order) {
+            $this->guarded(function () use ($order): void {
+                if ($order->status === 'waiting_offers') {
+                    $order->forceFill(['status' => OrderStatus::WaitingOffers->value])->save();
+                }
+                $fresh = $order->fresh();
+                if ($fresh?->status !== OrderStatus::WaitingOffers->value) {
+                    return;
+                }
+                $open = OrderSearchAttempt::query()
+                    ->where('open_order_id', $fresh->id)
+                    ->where('status', OrderSearchAttempt::SEARCHING)
+                    ->where('expires_at', '>', now())
+                    ->exists();
+                if ($open) {
+                    return;
+                }
+                app(OrderService::class)->cancel($fresh, 'system', OrderSearchAttempt::NO_OFFERS, null, true);
+            }, (int) $order->id);
+        }
     }
 
     /**
@@ -404,8 +445,22 @@ class OrderDispatchService
     {
         return array_values(array_map(
             fn (ServiceType $type) => $type->value,
-            array_filter(ServiceType::orderable(), fn (ServiceType $type) => $type->vehicleClass() === $vehicleClass),
+            array_filter(
+                ServiceType::orderable(),
+                // A car can take every order. A bike takes every order except car trips.
+                fn (ServiceType $type) => $vehicleClass === 'car' || $type->vehicleClass() !== 'car',
+            ),
         ));
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function vehicleClassesFor(string $serviceType): array
+    {
+        $type = ServiceType::tryFrom($serviceType);
+
+        return $type?->vehicleClass() === 'car' ? ['car'] : ['bike', 'car'];
     }
 
     private function sendToNewCaptains(Order $order, OrderSearchAttempt $attempt): void
@@ -416,7 +471,7 @@ class OrderDispatchService
         }
 
         $captains = $this->availability->eligibleNear(
-            $attempt->center_lat, $attempt->center_lng, $attempt->current_radius_km, $type->vehicleClass(), $attempt->id,
+            $attempt->center_lat, $attempt->center_lng, $attempt->current_radius_km, self::vehicleClassesFor($order->service_type), $attempt->id,
         );
         $users = User::query()->whereIn('id', $captains->pluck('user_id'))->get()->keyBy('id');
 

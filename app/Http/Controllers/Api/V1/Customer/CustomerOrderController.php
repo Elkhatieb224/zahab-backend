@@ -38,9 +38,14 @@ class CustomerOrderController extends Controller
             ->where('customer_user_id', $user->id)
             ->latest('id');
 
-        $query->when($tab === 'completed', fn ($q) => $q->where('status', 'delivered'))
+        $query->when($tab === 'completed', fn ($q) => $q->whereIn('status', ['delivered', 'completed']))
             ->when($tab === 'cancelled', fn ($q) => $q->where('status', 'cancelled'))
-            ->when($tab === 'current', fn ($q) => $q->whereNotIn('status', ['delivered', 'cancelled']));
+            ->when($tab === 'current', fn ($q) => $q->whereIn('status', [
+                'waitingOffers',
+                'offerSelected',
+                'pickedUp',
+                'onTheWay',
+            ]));
 
         return $this->paginated(
             $query->paginate($this->perPage($request))

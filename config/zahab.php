@@ -28,4 +28,6 @@ return [
     'location_max_age_seconds' => (int) env('LOCATION_MAX_AGE_SECONDS', 120),
     'delivery_code_ttl_minutes' => (int) env('DELIVERY_CODE_TTL_MINUTES', 1440),
     'delivery_code_max_attempts' => (int) env('DELIVERY_CODE_MAX_ATTEMPTS', 5),
+    // A paid order may be completed without the code after this wait.
+    'delivery_code_skip_after_minutes' => (int) env('DELIVERY_CODE_SKIP_AFTER_MINUTES', 5),
 ];

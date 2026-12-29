@@ -22,14 +22,21 @@ class CustomerNotificationController extends Controller
             ->paginate($this->perPage($request));
 
         return $this->paginated(
-            $rows->through(fn (AppNotification $n) => [
-                'id' => $n->id,
-                'title' => $n->title,
-                'body' => $n->body,
-                'is_read' => $n->is_read,
-                'category' => $n->category,
-                'created_at' => optional($n->created_at)?->toIso8601String(),
-            ])
+            $rows->through(function (AppNotification $n) {
+                $data = is_array($n->data_json) ? $n->data_json : [];
+
+                return [
+                    'id' => $n->id,
+                    'title' => $n->title,
+                    'body' => $n->body,
+                    'is_read' => (bool) $n->is_read,
+                    'category' => $n->category,
+                    'order_id' => isset($data['order_id']) ? (string) $data['order_id'] : null,
+                    'offer_id' => isset($data['offer_id']) ? (string) $data['offer_id'] : null,
+                    'status' => isset($data['status']) ? (string) $data['status'] : null,
+                    'created_at' => optional($n->created_at)?->toIso8601String(),
+                ];
+            })
         );
     }
 
@@ -44,6 +51,13 @@ class CustomerNotificationController extends Controller
         }
 
         $notifications->markRead($request->user(), $notification);
+
+        return $this->ok(['read' => true]);
+    }
+
+    public function markAllRead(Request $request, NotificationService $notifications): JsonResponse
+    {
+        $notifications->markAllRead($request->user());
 
         return $this->ok(['read' => true]);
     }

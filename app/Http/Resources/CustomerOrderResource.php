@@ -17,8 +17,21 @@ class CustomerOrderResource extends OrderResource
     {
         $attempt = $this->latestSearchAttempt;
 
+        $payload = parent::toArray($request);
+        $payload['status'] = match ($this->status) {
+            'waiting_offers' => 'waitingOffers',
+            'offer_selected' => 'offerSelected',
+            'picked_up' => 'pickedUp',
+            'on_the_way' => 'onTheWay',
+            'completed' => 'delivered',
+            default => $this->status,
+        };
+        if (isset($payload['captain']['name'])) {
+            $payload['captain']['name'] = OfferResource::publicCourierName($payload['captain']['name']);
+        }
+
         return [
-            ...array_diff_key(parent::toArray($request), ['latest_location' => true]),
+            ...array_diff_key($payload, ['latest_location' => true]),
             'search' => [
                 'attempt_no' => $attempt?->attempt_no,
                 'status' => $attempt?->status,

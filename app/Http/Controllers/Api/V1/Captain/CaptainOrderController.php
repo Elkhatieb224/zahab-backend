@@ -17,6 +17,7 @@ use App\Services\Dispatch\DispatchSettings;
 use App\Services\Dispatch\OrderDispatchService;
 use App\Services\Offers\OfferService;
 use App\Services\Orders\OrderService;
+use App\Services\Pricing\PricingService;
 use App\Support\Geo;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -56,7 +57,7 @@ class CaptainOrderController extends Controller
         ]);
     }
 
-    public function demand(Request $request, OrderDispatchService $dispatch, CaptainAvailability $availability): JsonResponse
+    public function demand(Request $request, OrderDispatchService $dispatch, CaptainAvailability $availability, PricingService $pricing): JsonResponse
     {
         $captain = $this->approvedCaptain($request);
         if ($captain instanceof JsonResponse) {
@@ -70,7 +71,7 @@ class CaptainOrderController extends Controller
         $dispatch->markListed($captain, $shown);
 
         $response = $this->paginated(new LengthAwarePaginator(
-            $shown->map(fn (Order $o) => (new OpenOrderResource($o))->resolve())->all(), $orders->count(), $perPage, $page,
+            $shown->map(fn (Order $o) => $this->openOrder($o, $captain, $pricing))->all(), $orders->count(), $perPage, $page,
         ));
         $body = $response->getData(true);
         $body['meta']['availability'] = $availability->state($captain);
@@ -116,7 +117,7 @@ class CaptainOrderController extends Controller
         return $this->ok($this->heldOrder($captain, 'active'));
     }
 
-    public function show(Request $request, Order $order, OrderDispatchService $dispatch): JsonResponse
+    public function show(Request $request, Order $order, OrderDispatchService $dispatch, PricingService $pricing): JsonResponse
     {
         /** @var User $user */
         $user = $request->user();
@@ -141,7 +142,17 @@ class CaptainOrderController extends Controller
             $order->setAttribute('bid_distance_km', round(Geo::distanceKm($captain->last_lat, $captain->last_lng, $attempt->center_lat, $attempt->center_lng), 2));
         }
 
-        return $this->ok(new OpenOrderResource($order));
+        return $this->ok($this->openOrder($order, $captain, $pricing));
+    }
+
+    /** @return array<string, mixed> */
+    private function openOrder(Order $order, Captain $captain, PricingService $pricing): array
+    {
+        foreach ($pricing->suggestedOffer($order, $captain) as $key => $value) {
+            $order->setAttribute($key, $value);
+        }
+
+        return (new OpenOrderResource($order))->resolve();
     }
 
     public function myOffers(Request $request): JsonResponse

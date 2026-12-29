@@ -79,7 +79,10 @@ class CaptainAvailability
      *
      * @return Collection<int, object{user_id: int, distance_km: float}>
      */
-    public function eligibleNear(float $lat, float $lng, float $radiusKm, string $vehicleClass, ?int $exceptAttemptId = null): Collection
+    /**
+     * @param  list<string>  $vehicleClasses
+     */
+    public function eligibleNear(float $lat, float $lng, float $radiusKm, array $vehicleClasses, ?int $exceptAttemptId = null): Collection
     {
         $box = Geo::boundingBox($lat, $lng, $radiusKm);
         $settings = $this->settings->all();
@@ -92,7 +95,7 @@ class CaptainAvailability
             ->join('users', 'users.id', '=', 'captains.user_id')
             ->where('captains.kyc_status', 'approved')
             ->where('captains.presence', 'online')
-            ->where('captains.vehicle_class', $vehicleClass)
+            ->whereIn('captains.vehicle_class', $vehicleClasses)
             ->where('users.status', 'active')
             ->whereBetween('captains.last_lat', [$box['min_lat'], $box['max_lat']])
             ->whereBetween('captains.last_lng', [$box['min_lng'], $box['max_lng']])

@@ -26,6 +26,7 @@ use App\Http\Controllers\Api\V1\Customer\CustomerOrderController;
 use App\Http\Controllers\Api\V1\Customer\CustomerPaymentController;
 use App\Http\Controllers\Api\V1\Customer\CustomerNotificationController;
 use App\Http\Controllers\Api\V1\Customer\CustomerRentalLeadController;
+use App\Http\Controllers\Api\V1\Customer\CustomerCouponController;
 use App\Http\Controllers\Api\V1\Customer\CustomerWalletController;
 use App\Http\Controllers\Api\V1\Shared\FirebaseController;
 use App\Http\Controllers\Api\V1\Shared\NotificationSettingController;
@@ -84,9 +85,14 @@ Route::prefix('v1')->group(function () {
             Route::post('orders/{order}/payments', [CustomerPaymentController::class, 'store']);
             Route::get('orders/{order}/messages', [OrderMessageController::class, 'index']);
             Route::post('orders/{order}/messages', [OrderMessageController::class, 'store']);
+            Route::get('orders/{order}/messages/{message}/image', [OrderMessageController::class, 'image']);
+            Route::get('orders/{order}/messages/{message}/audio', [OrderMessageController::class, 'audio']);
             Route::post('orders/{order}/rating', [RatingController::class, 'store']);
             Route::get('wallet', [CustomerWalletController::class, 'show']);
+            Route::post('wallet/top-up', [CustomerWalletController::class, 'topUp']);
+            Route::get('coupons', [CustomerCouponController::class, 'index']);
             Route::get('notifications', [CustomerNotificationController::class, 'index']);
+            Route::post('notifications/read-all', [CustomerNotificationController::class, 'markAllRead']);
             Route::post('notifications/{notification}/read', [CustomerNotificationController::class, 'markRead']);
         });
 
@@ -113,6 +119,8 @@ Route::prefix('v1')->group(function () {
             Route::post('orders/{order}/delivered', [CaptainStatusController::class, 'delivered']);
             Route::get('orders/{order}/messages', [OrderMessageController::class, 'index']);
             Route::post('orders/{order}/messages', [OrderMessageController::class, 'store']);
+            Route::get('orders/{order}/messages/{message}/image', [OrderMessageController::class, 'image']);
+            Route::get('orders/{order}/messages/{message}/audio', [OrderMessageController::class, 'audio']);
             Route::post('orders/{order}/rating', [RatingController::class, 'store']);
             Route::get('earnings', [CaptainEarningsController::class, 'index']);
             Route::get('rewards', [CaptainRewardsController::class, 'index']);

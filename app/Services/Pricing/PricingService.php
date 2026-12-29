@@ -4,9 +4,11 @@ namespace App\Services\Pricing;
 
 use App\Models\Captain;
 use App\Models\DriverSubscription;
+use App\Models\Order;
 use App\Models\PricingRule;
 use App\Models\PricingRuleHistory;
 use App\Services\Audit\AuditLogger;
+use App\Support\Geo;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -85,55 +87,177 @@ class PricingService
      */
     public function calculateIndependentCommission(Captain $captain, float $deliveryFeeSar, ?PricingRule $rule = null, ?array $pricingSnapshot = null): float
     {
-        if ($captain->isCompanyDriver()) {
-            return 0.0;
-        }
-
         if ($deliveryFeeSar <= 0) {
             return 0.0;
         }
 
-        // 0. Active subscription plan exempts independent driver from app delivery commission (tax only applies)
-        $hasActiveSubscription = DriverSubscription::query()
+        $formula = $this->effectiveCommission($captain, $rule, $pricingSnapshot);
+
+        return $this->applyCommissionFormula($deliveryFeeSar, $formula['type'], $formula['value']);
+    }
+
+    /**
+     * The commission formula this captain is charged on this order, after exemptions.
+     * Company drivers and an active subscription pay no delivery commission.
+     *
+     * @return array{type: string, value: float}
+     */
+    public function effectiveCommission(Captain $captain, ?PricingRule $rule = null, ?array $pricingSnapshot = null): array
+    {
+        if ($captain->isCompanyDriver() || $this->hasActiveSubscription($captain)) {
+            return ['type' => 'percent', 'value' => 0.0];
+        }
+
+        if ($captain->commission_override_type && $captain->commission_override_value !== null) {
+            return [
+                'type' => (string) $captain->commission_override_type,
+                'value' => (float) $captain->commission_override_value,
+            ];
+        }
+
+        if (is_array($pricingSnapshot) && isset($pricingSnapshot['platform_commission_type'], $pricingSnapshot['platform_commission_value'])) {
+            return [
+                'type' => (string) $pricingSnapshot['platform_commission_type'],
+                'value' => (float) $pricingSnapshot['platform_commission_value'],
+            ];
+        }
+
+        if ($rule && (float) $rule->platform_commission_value > 0) {
+            return [
+                'type' => (string) $rule->platform_commission_type,
+                'value' => (float) $rule->platform_commission_value,
+            ];
+        }
+
+        return ['type' => 'percent', 'value' => 0.0];
+    }
+
+    /**
+     * Suggested bid for an open order: the frozen pricing policy applied to the trip
+     * distance, never the captain's distance to the pickup.
+     *
+     * @return array{trip_distance_km: float|null, suggested_price_sar: string|null, commission_type: string, commission_value: string}
+     */
+    public function suggestedOffer(Order $order, Captain $captain): array
+    {
+        $snapshot = is_array($order->pricing_snapshot_json) ? $order->pricing_snapshot_json : null;
+        $rule = null;
+        if ($snapshot === null || $snapshot === []) {
+            $rule = $this->resolveRule($order->service_area_id, $order->service_type, $order->created_at);
+            $snapshot = $this->snapshot($rule);
+        } elseif (isset($snapshot['pricing_rule_id'])) {
+            $rule = PricingRule::query()->find($snapshot['pricing_rule_id']);
+            if ($rule && (int) $rule->version !== (int) ($snapshot['version'] ?? 0)) {
+                $rule = null;
+            }
+        }
+
+        $tripKm = $this->tripDistanceKm($order);
+        $peakHours = $snapshot['peak_hours_json'] ?? $rule?->peak_hours_json;
+        $isPeak = $this->isPeakAt(is_array($peakHours) ? $peakHours : null, $order->created_at ?? now());
+        $price = $this->estimateFromSnapshot($snapshot, $tripKm ?? 0.0, false, $isPeak);
+        $commission = $this->effectiveCommission($captain, $rule, $snapshot);
+
+        return [
+            'trip_distance_km' => $tripKm,
+            'suggested_price_sar' => $price > 0 ? number_format($price, 2, '.', '') : null,
+            'commission_type' => $commission['type'],
+            'commission_value' => number_format($commission['value'], 2, '.', ''),
+        ];
+    }
+
+    public function tripDistanceKm(Order $order): ?float
+    {
+        if (! Geo::isValid($order->pickup_lat, $order->pickup_lng) || ! Geo::isValid($order->delivery_lat, $order->delivery_lng)) {
+            return null;
+        }
+
+        return round(Geo::distanceKm(
+            (float) $order->pickup_lat,
+            (float) $order->pickup_lng,
+            (float) $order->delivery_lat,
+            (float) $order->delivery_lng,
+        ), 2);
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $snapshot
+     */
+    public function estimateFromSnapshot(?array $snapshot, float $distanceKm = 0, bool $isSpecial = false, bool $isPeak = false): float
+    {
+        if (! is_array($snapshot) || ! isset($snapshot['min_delivery_fee_sar'], $snapshot['price_per_km_sar'])) {
+            return 0.0;
+        }
+
+        $base = max((float) $snapshot['min_delivery_fee_sar'], $distanceKm * (float) $snapshot['price_per_km_sar']);
+        $fee = $base + (float) ($snapshot['service_fee_sar'] ?? 0);
+
+        if ($isSpecial) {
+            $fee += (float) ($snapshot['special_order_fee_sar'] ?? 0);
+        }
+        if ($isPeak) {
+            $fee += (float) ($snapshot['peak_hour_fee_sar'] ?? 0);
+        }
+
+        return round($fee, 2);
+    }
+
+    /**
+     * @param  list<mixed>|null  $peakHours
+     */
+    public function isPeakAt(?array $peakHours, Carbon $at): bool
+    {
+        if ($peakHours === null || $peakHours === []) {
+            return false;
+        }
+
+        $local = $at->copy()->timezone('Asia/Riyadh');
+        $minutes = ($local->hour * 60) + $local->minute;
+
+        foreach ($peakHours as $window) {
+            if (! is_array($window)) {
+                continue;
+            }
+            $start = $this->clockMinutes($window['start'] ?? $window['from'] ?? null);
+            $end = $this->clockMinutes($window['end'] ?? $window['to'] ?? null);
+            if ($start === null || $end === null) {
+                continue;
+            }
+            $inside = $start <= $end
+                ? $minutes >= $start && $minutes < $end
+                : $minutes >= $start || $minutes < $end;
+            if ($inside) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function hasActiveSubscription(Captain $captain): bool
+    {
+        return DriverSubscription::query()
             ->where('captain_user_id', $captain->user_id)
             ->where('status', 'active')
             ->where(function ($q) {
                 $q->whereNull('ends_at')->orWhere('ends_at', '>=', now());
             })
             ->exists();
+    }
 
-        if ($hasActiveSubscription) {
-            return 0.0;
+    private function clockMinutes(mixed $clock): ?int
+    {
+        if (! is_string($clock) || ! preg_match('/^(\d{1,2}):(\d{2})$/', $clock, $parts)) {
+            return null;
         }
 
-        // 1. Captain-specific override
-        if ($captain->commission_override_type && $captain->commission_override_value !== null) {
-            return $this->applyCommissionFormula(
-                $deliveryFeeSar,
-                $captain->commission_override_type,
-                (float) $captain->commission_override_value
-            );
+        $hour = (int) $parts[1];
+        $minute = (int) $parts[2];
+        if ($hour > 23 || $minute > 59) {
+            return null;
         }
 
-        // 2. Frozen order pricing snapshot (guarantees historical orders never change when rules change!)
-        if (is_array($pricingSnapshot) && isset($pricingSnapshot['platform_commission_type'], $pricingSnapshot['platform_commission_value'])) {
-            return $this->applyCommissionFormula(
-                $deliveryFeeSar,
-                (string) $pricingSnapshot['platform_commission_type'],
-                (float) $pricingSnapshot['platform_commission_value']
-            );
-        }
-
-        // 3. Active pricing rule
-        if ($rule && (float) $rule->platform_commission_value > 0) {
-            return $this->applyCommissionFormula(
-                $deliveryFeeSar,
-                (string) $rule->platform_commission_type,
-                (float) $rule->platform_commission_value
-            );
-        }
-
-        return 0.0;
+        return ($hour * 60) + $minute;
     }
 
     /**
@@ -227,6 +351,7 @@ class PricingService
             'platform_commission_value' => (string) $rule->platform_commission_value,
             'special_order_fee_sar' => (string) $rule->special_order_fee_sar,
             'peak_hour_fee_sar' => (string) $rule->peak_hour_fee_sar,
+            'peak_hours_json' => $rule->peak_hours_json,
             'captured_at' => now()->toIso8601String(),
         ];
     }

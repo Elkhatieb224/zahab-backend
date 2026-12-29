@@ -5,8 +5,11 @@ namespace App\Services\Payments;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\User;
+use App\Models\WalletAccount;
+use App\Models\WalletTransaction;
 use App\Services\Audit\AuditLogger;
 use App\Services\Finance\LedgerService;
+use App\Services\Wallets\WalletService;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -15,6 +18,7 @@ class PaymentService
     public function __construct(
         private readonly AuditLogger $audit,
         private readonly LedgerService $ledger,
+        private readonly WalletService $wallets,
     ) {}
 
     public function stubCapture(User $customer, Order $order, string $method, ?string $idempotencyKey = null): Payment
@@ -25,10 +29,6 @@ class PaymentService
 
         if (! in_array($method, ['applePay', 'mada', 'card', 'wallet'], true)) {
             throw new InvalidArgumentException('Unsupported payment method');
-        }
-
-        if ($method === 'wallet') {
-            throw new InvalidArgumentException('Wallet order debit is not enabled (OQ-PAY-04)');
         }
 
         if ($idempotencyKey) {
@@ -67,7 +67,7 @@ class PaymentService
             ->exists();
 
         if ($alreadyCaptured) {
-            throw new InvalidArgumentException('Order already has a captured payment');
+            return $this->capturedPayment($order);
         }
 
         return DB::transaction(function () use ($customer, $order, $method, $totalCapture, $purchases, $deliveryFee, $idempotencyKey) {
@@ -78,7 +78,7 @@ class PaymentService
                 ->where('status', 'captured')
                 ->exists();
             if ($alreadyCaptured) {
-                throw new InvalidArgumentException('Order already has a captured payment');
+                return $this->capturedPayment($locked);
             }
             $order = $locked;
 
@@ -99,6 +99,10 @@ class PaymentService
                 'provider' => 'stub',
                 'provider_ref' => 'stub_'.$payment->public_id,
             ])->save();
+
+            if ($method === 'wallet') {
+                $this->debitWallet($customer, $order, $payment, $totalCapture);
+            }
 
             $order->fill([
                 'delivery_fee_sar' => $deliveryFee,
@@ -161,5 +165,56 @@ class PaymentService
 
             return $payment->refresh();
         });
+    }
+
+    private function capturedPayment(Order $order): Payment
+    {
+        return Payment::query()
+            ->where('order_id', $order->id)
+            ->where('purpose', 'order')
+            ->where('status', 'captured')
+            ->latest('id')
+            ->firstOrFail();
+    }
+
+    private function debitWallet(User $customer, Order $order, Payment $payment, float $amount): void
+    {
+        $this->wallets->ensureAccount($customer);
+        $account = WalletAccount::query()
+            ->where('customer_user_id', $customer->id)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        $balance = (float) $account->balance_sar;
+        if ($balance < $amount) {
+            throw new InvalidArgumentException('رصيد المحفظة غير كافٍ');
+        }
+
+        $next = round($balance - $amount, 2);
+        $account->update(['balance_sar' => $next]);
+
+        $tx = WalletTransaction::query()->create([
+            'customer_user_id' => $customer->id,
+            'type' => 'debit',
+            'amount_sar' => $amount,
+            'title' => 'دفع الطلب',
+            'subtitle' => 'طلب #'.strtoupper(substr((string) $order->public_id, -6)),
+            'payment_id' => $payment->id,
+            'order_id' => $order->id,
+            'created_at' => now(),
+        ]);
+
+        $this->ledger->post([
+            'idempotency_key' => 'wallet_tx:'.$tx->id,
+            'category' => 'wallet_debit',
+            'account_scope' => 'customer_wallet',
+            'direction' => 'debit',
+            'amount_sar' => $amount,
+            'order_id' => $order->id,
+            'user_id' => $customer->id,
+            'reference_type' => 'wallet_transaction',
+            'reference_id' => $tx->id,
+            'description' => 'دفع الطلب من المحفظة #'.$order->public_id,
+        ]);
     }
 }

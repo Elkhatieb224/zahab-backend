@@ -79,6 +79,77 @@ class DeliveryCodeService
         });
     }
 
+    public function canSkip(Order $order): bool
+    {
+        if ($order->payment_status !== 'captured' || $order->status !== OrderStatus::OnTheWay->value) {
+            return false;
+        }
+
+        $changedAt = $order->status_changed_at;
+        if ($changedAt === null) {
+            return false;
+        }
+
+        $wait = max(1, (int) config('zahab.delivery_code_skip_after_minutes', 5));
+
+        return $changedAt->lte(now()->subMinutes($wait));
+    }
+
+    public function confirmWithoutCode(Order $order, int $captainUserId): Order
+    {
+        $result = DB::transaction(function () use ($order, $captainUserId) {
+            $locked = $this->slots->lockOrder($order->id, $captainUserId);
+
+            if (! $locked->isHeldBy($captainUserId)) {
+                $this->recordResult($locked, 'forbidden');
+
+                return 'Not your assignment';
+            }
+
+            if ($locked->status === OrderStatus::Delivered->value || $locked->delivery_code_used_at !== null) {
+                $this->recordResult($locked, 'already_used');
+
+                return 'Delivery code already used';
+            }
+
+            if ($locked->status !== OrderStatus::OnTheWay->value) {
+                $this->recordResult($locked, 'invalid_status');
+
+                return 'Order is not ready for delivery';
+            }
+
+            if (! $this->canSkip($locked)) {
+                $this->recordResult($locked, 'code_required');
+
+                return 'Delivery code is required';
+            }
+
+            $locked->forceFill([
+                'delivery_code_used_at' => now(),
+                'delivery_code_verified_at' => now(),
+                'delivery_verification_result' => 'skipped_paid',
+                'delivery_code_cipher' => null,
+            ])->save();
+
+            $delivered = $this->orders->transition($locked->fresh(), OrderStatus::Delivered, actorUserId: $captainUserId);
+
+            $this->audit->log(
+                action: 'order.delivery_verify',
+                entityType: 'order',
+                entityId: (string) $delivered->id,
+                after: ['result' => 'skipped_paid', 'status' => $delivered->status],
+            );
+
+            return $delivered;
+        }, 3);
+
+        if (is_string($result)) {
+            throw new InvalidArgumentException($result);
+        }
+
+        return $result;
+    }
+
     public function confirm(Order $order, int $captainUserId, string $code): Order
     {
         $normalized = preg_replace('/\D+/', '', $code) ?? '';

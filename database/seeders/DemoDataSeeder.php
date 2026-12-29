@@ -118,7 +118,7 @@ class DemoDataSeeder extends Seeder
                 [
                     'phone' => '+966552220001',
                     'email' => 'ahmed.company@zahab.test',
-                    'name' => 'أحمد الزهراني (سائق زهاب)',
+                    'name' => 'أحمد الزهراني',
                     'national_id' => '1088112201',
                     'license' => 'LIC-CMP-1001',
                     'area_id' => $riyadhNorth->id,
@@ -131,7 +131,7 @@ class DemoDataSeeder extends Seeder
                 [
                     'phone' => '+966552220002',
                     'email' => 'omar.company@zahab.test',
-                    'name' => 'عمر الغامدي (سائق زهاب)',
+                    'name' => 'عمر الغامدي',
                     'national_id' => '1088112202',
                     'license' => 'LIC-CMP-1002',
                     'area_id' => $jeddahCentral->id,
@@ -222,7 +222,7 @@ class DemoDataSeeder extends Seeder
                 [
                     'phone' => '+966553330001',
                     'email' => 'majed.indep@zahab.test',
-                    'name' => 'ماجد السبيعي (سائق مستقل)',
+                    'name' => 'ماجد السبيعي',
                     'national_id' => '1099223301',
                     'license' => 'LIC-IND-2001',
                     'area_id' => $riyadhNorth->id,
@@ -237,7 +237,7 @@ class DemoDataSeeder extends Seeder
                 [
                     'phone' => '+966553330002',
                     'email' => 'yasser.indep@zahab.test',
-                    'name' => 'ياسر العنزي (سائق مستقل)',
+                    'name' => 'ياسر العنزي',
                     'national_id' => '1099223302',
                     'license' => 'LIC-IND-2002',
                     'area_id' => $riyadhNorth->id,

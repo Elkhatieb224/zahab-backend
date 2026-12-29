@@ -4,6 +4,8 @@ namespace App\Services\Withdrawals;
 
 use App\Models\BankAccount;
 use App\Models\Captain;
+use App\Models\DriverDeduction;
+use App\Models\DriverReward;
 use App\Models\EarningEntry;
 use App\Models\Setting;
 use App\Models\Withdrawal;
@@ -115,22 +117,44 @@ class WithdrawalService
         });
     }
 
-    private function availableSar(int $captainUserId): string
+    public function availableSar(int $captainUserId): string
     {
         $earned = EarningEntry::query()
             ->where('captain_user_id', $captainUserId)
             ->where('status', 'available')
             ->sum('net_sar');
 
+        $rewards = DriverReward::query()
+            ->where('captain_user_id', $captainUserId)
+            ->where('approval_status', 'approved')
+            ->where('posting_status', 'posted')
+            ->sum('amount_sar');
+
+        $deductions = DriverDeduction::query()
+            ->where('captain_user_id', $captainUserId)
+            ->where('approval_status', 'approved')
+            ->where('posting_status', 'posted')
+            ->sum('amount_sar');
+
         $reserved = Withdrawal::query()
             ->where('captain_user_id', $captainUserId)
             ->whereIn('status', ['requested', 'approved', 'paid'])
             ->sum('amount_sar');
 
-        return bcsub(
-            number_format((float) $earned, 2, '.', ''),
-            number_format((float) $reserved, 2, '.', ''),
+        $available = bcsub(
+            bcadd(
+                number_format((float) $earned, 2, '.', ''),
+                number_format((float) $rewards, 2, '.', ''),
+                2,
+            ),
+            bcadd(
+                number_format((float) $deductions, 2, '.', ''),
+                number_format((float) $reserved, 2, '.', ''),
+                2,
+            ),
             2,
         );
+
+        return bccomp($available, '0', 2) < 0 ? '0.00' : $available;
     }
 }

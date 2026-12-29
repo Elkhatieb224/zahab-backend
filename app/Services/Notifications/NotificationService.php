@@ -60,4 +60,12 @@ class NotificationService
             ->where('id', $notificationId)
             ->update(['is_read' => true]);
     }
+
+    public function markAllRead(User $user): void
+    {
+        AppNotification::query()
+            ->where('user_id', $user->id)
+            ->where('is_read', false)
+            ->update(['is_read' => true]);
+    }
 }
