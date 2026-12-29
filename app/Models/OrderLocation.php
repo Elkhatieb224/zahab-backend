@@ -12,6 +12,7 @@ class OrderLocation extends Model
     protected $fillable = [
         'order_id',
         'captain_user_id',
+        'is_current',
         'lat',
         'lng',
         'heading',
@@ -23,6 +24,7 @@ class OrderLocation extends Model
     protected function casts(): array
     {
         return [
+            'is_current' => 'boolean',
             'lat' => 'decimal:7',
             'lng' => 'decimal:7',
             'heading' => 'decimal:2',

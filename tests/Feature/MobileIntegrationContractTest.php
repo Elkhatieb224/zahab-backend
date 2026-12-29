@@ -17,6 +17,11 @@ class MobileIntegrationContractTest extends TestCase
 {
     use RefreshDatabase;
 
+    private const PLACES = [
+        'pickup_address' => 'الملقا', 'pickup_lat' => 24.71, 'pickup_lng' => 46.67,
+        'delivery_address' => 'العليا', 'delivery_lat' => 24.75, 'delivery_lng' => 46.70,
+    ];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -34,8 +39,10 @@ class MobileIntegrationContractTest extends TestCase
             'payload' => [
                 'pickup_address' => 'الملقا',
                 'delivery_address' => 'العليا',
-                'pickup_lat' => 24.8,
-                'pickup_lng' => 46.6,
+                'pickup_lat' => 24.71,
+                'pickup_lng' => 46.67,
+                'delivery_lat' => 24.75,
+                'delivery_lng' => 46.70,
             ],
         ])->assertCreated()->json('data.id');
 
@@ -68,9 +75,8 @@ class MobileIntegrationContractTest extends TestCase
         ])->assertOk();
 
         Sanctum::actingAs($customer);
-        $this->getJson("/api/v1/customer/orders/{$publicId}/location")
-            ->assertOk()
-            ->assertJsonPath('data.location.lat', 24.81);
+        $this->getJson("/api/v1/customer/orders/{$publicId}/location")->assertNotFound();
+        $this->getJson("/api/v1/customer/orders/{$publicId}")->assertOk()->assertJsonMissingPath('data.latest_location');
     }
 
     public function test_admin_token_cannot_use_customer_or_captain_routes(): void
@@ -79,6 +85,7 @@ class MobileIntegrationContractTest extends TestCase
         $customerToken = $customer->createToken('mobile:v0')->plainTextToken;
         $publicId = $this->withToken($customerToken)->postJson('/api/v1/customer/orders', [
             'service_type' => ServiceType::DeliverItem->value,
+            ...self::PLACES,
             'payload' => ['description' => 'ظرف'],
         ])->assertCreated()->json('data.id');
 
@@ -99,7 +106,7 @@ class MobileIntegrationContractTest extends TestCase
             ->assertUnauthorized();
     }
 
-    public function test_customer_cannot_read_another_customers_order_or_location(): void
+    public function test_customer_cannot_read_another_customers_order(): void
     {
         [$customer] = $this->pair();
         $other = $this->customer('+966500009999');
@@ -107,12 +114,12 @@ class MobileIntegrationContractTest extends TestCase
         Sanctum::actingAs($customer);
         $publicId = $this->postJson('/api/v1/customer/orders', [
             'service_type' => ServiceType::DeliverItem->value,
+            ...self::PLACES,
             'payload' => ['description' => 'ظرف'],
         ])->assertCreated()->json('data.id');
 
         Sanctum::actingAs($other);
         $this->getJson("/api/v1/customer/orders/{$publicId}")->assertForbidden();
-        $this->getJson("/api/v1/customer/orders/{$publicId}/location")->assertForbidden();
     }
 
     public function test_second_accept_on_same_order_is_rejected(): void
@@ -123,6 +130,7 @@ class MobileIntegrationContractTest extends TestCase
         Sanctum::actingAs($customer);
         $publicId = $this->postJson('/api/v1/customer/orders', [
             'service_type' => ServiceType::DeliverItem->value,
+            ...self::PLACES,
             'payload' => ['description' => 'ظرف'],
         ])->assertCreated()->json('data.id');
 
@@ -307,6 +315,7 @@ class MobileIntegrationContractTest extends TestCase
             'vehicle_class' => 'bike',
             'kyc_status' => 'approved',
             'presence' => 'online',
+            'last_lat' => 24.72, 'last_lng' => 46.67, 'last_location_at' => now(),
             'approved_at' => now(),
         ]);
 

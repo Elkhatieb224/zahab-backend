@@ -4,18 +4,18 @@ namespace App\Services\Offers;
 
 use App\Domain\Orders\OrderStateMachine;
 use App\Domain\Orders\OrderStatus;
-use App\Domain\Orders\ServiceType;
 use App\Models\Assignment;
 use App\Models\Captain;
 use App\Models\Offer;
 use App\Models\Order;
+use App\Models\OrderSearchAttempt;
 use App\Models\OrderStatusHistory;
-use App\Models\Setting;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
+use App\Services\Dispatch\CaptainSlots;
+use App\Services\Dispatch\OrderDispatchService;
 use App\Services\Notifications\NotificationService;
 use App\Services\Orders\DeliveryCodeService;
-use App\Services\Orders\OrderService;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -26,78 +26,25 @@ class OfferService
         private readonly AuditLogger $audit,
         private readonly NotificationService $notifications,
         private readonly DeliveryCodeService $deliveryCodes,
+        private readonly OrderDispatchService $dispatch,
+        private readonly CaptainSlots $slots,
     ) {}
 
-    public function offerWindowMinutes(): int
-    {
-        $fromSetting = Setting::getValue('offer_window_minutes', null);
-        if (is_numeric($fromSetting)) {
-            return max(1, (int) $fromSetting);
-        }
-
-        return max(1, (int) config('zahab.offer_window_minutes', 15));
-    }
-
-    public function expireStaleWaitingOrders(): int
-    {
-        $cutoff = now()->subMinutes($this->offerWindowMinutes());
-        $orders = app(OrderService::class);
-        $expired = 0;
-
-        Order::query()
-            ->where('status', OrderStatus::WaitingOffers->value)
-            ->where('created_at', '<', $cutoff)
-            ->orderBy('id')
-            ->limit(100)
-            ->get()
-            ->each(function (Order $order) use ($orders, &$expired): void {
-                try {
-                    $orders->cancel($order, 'system', 'offer_window_expired', null, true);
-                    $expired++;
-                } catch (\Throwable) {
-                    // Another request may have already moved the order.
-                }
-            });
-
-        return $expired;
-    }
-
-    public function assertOrderAcceptsOffers(Order $order): void
-    {
-        $this->expireStaleWaitingOrders();
-        $order->refresh();
-
-        if ($order->status !== OrderStatus::WaitingOffers->value) {
-            throw new InvalidArgumentException('Order is not accepting offers');
-        }
-
-        if ($order->created_at && $order->created_at->lt(now()->subMinutes($this->offerWindowMinutes()))) {
-            throw new InvalidArgumentException('Offer window has expired');
-        }
-    }
-
-    public function submit(Order $order, Captain $captain, float $price, int $etaMinutes, ?float $distanceKm = null): Offer
+    /**
+     * The distance is measured here from the captain's saved position, never taken from the app.
+     */
+    public function submit(Order $order, Captain $captain, float $price, int $etaMinutes): Offer
     {
         if (! $captain->isApproved()) {
             throw new InvalidArgumentException('Captain not approved');
         }
 
-        if ($captain->presence !== 'online') {
-            throw new InvalidArgumentException('Captain must be online');
-        }
+        $this->dispatch->settle($order);
 
-        $service = ServiceType::tryFrom($order->service_type);
-        if (! $service || $service->vehicleClass() !== $captain->vehicle_class) {
-            throw new InvalidArgumentException('Vehicle class does not match this order');
-        }
-
-        $this->assertOrderAcceptsOffers($order);
-
-        return DB::transaction(function () use ($order, $captain, $price, $etaMinutes, $distanceKm) {
+        return DB::transaction(function () use ($order, $captain, $price, $etaMinutes) {
+            $captain = $this->slots->lock((int) $captain->user_id);
             $locked = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
-            if ($locked->status !== OrderStatus::WaitingOffers->value) {
-                throw new InvalidArgumentException('Order is not accepting offers');
-            }
+            [$attempt, $distanceKm] = $this->dispatch->assertMayBid($locked, $captain);
 
             $pendingExists = Offer::query()
                 ->where('order_id', $locked->id)
@@ -106,11 +53,12 @@ class OfferService
                 ->exists();
 
             if ($pendingExists) {
-                throw new InvalidArgumentException('Pending offer already exists');
+                throw new InvalidArgumentException('لديك عرض مقدَّم على هذا الطلب');
             }
 
             $offer = Offer::query()->create([
                 'order_id' => $locked->id,
+                'search_attempt_id' => $attempt->id,
                 'captain_user_id' => $captain->user_id,
                 'price_sar' => $price,
                 'eta_minutes' => $etaMinutes,
@@ -122,6 +70,7 @@ class OfferService
                 'status' => 'pending',
             ]);
 
+            $this->dispatch->markOffered($attempt, (int) $captain->user_id, $distanceKm);
             $locked->increment('offers_count');
             $this->recomputeLowest($locked);
 
@@ -137,7 +86,7 @@ class OfferService
             }
 
             return $offer->refresh();
-        });
+        }, 3);
     }
 
     public function accept(Order $order, Offer $offer, ?int $adminId = null): Assignment
@@ -147,6 +96,7 @@ class OfferService
         }
 
         return DB::transaction(function () use ($order, $offer, $adminId) {
+            $captain = $this->slots->lock((int) $offer->captain_user_id);
             $locked = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
             $lockedOffer = Offer::query()->whereKey($offer->id)->lockForUpdate()->firstOrFail();
 
@@ -160,14 +110,20 @@ class OfferService
 
             $this->stateMachine->assertTransition($locked->status, OrderStatus::OfferSelected);
 
+            // The deadline counts even when the job that ends the search is late.
+            $attempt = OrderSearchAttempt::query()->where('open_order_id', $locked->id)->lockForUpdate()->first();
+            if (! $attempt || (int) $lockedOffer->search_attempt_id !== $attempt->id || $attempt->hasEnded()) {
+                throw new InvalidArgumentException('انتهت مهلة هذا العرض');
+            }
+            if (! $captain->isApproved()) {
+                throw new InvalidArgumentException('السائق لم يعد متاحًا، اختر عرضًا آخر');
+            }
+
             $previousStatus = $locked->status;
             $lockedOffer->update(['status' => 'accepted']);
 
-            Offer::query()
-                ->where('order_id', $locked->id)
-                ->where('id', '!=', $lockedOffer->id)
-                ->where('status', 'pending')
-                ->update(['status' => 'rejected']);
+            $this->dispatch->closeOffers($locked, 'rejected', 'other_offer_accepted');
+            $this->dispatch->stop($locked, OrderSearchAttempt::ACCEPTED, 'offer_accepted');
 
             $locked->fill([
                 'status' => OrderStatus::OfferSelected->value,
@@ -187,13 +143,7 @@ class OfferService
                 'created_at' => now(),
             ]);
 
-            $assignment = Assignment::query()->create([
-                'order_id' => $locked->id,
-                'offer_id' => $lockedOffer->id,
-                'captain_user_id' => $lockedOffer->captain_user_id,
-                'status' => 'active',
-                'assigned_at' => now(),
-            ]);
+            $assignment = $this->slots->assign($locked, $captain, $lockedOffer->id);
 
             $this->deliveryCodes->issue($locked->fresh());
 
@@ -209,8 +159,9 @@ class OfferService
             if ($captainUser) {
                 $this->notifications->notifyUser(
                     $captainUser,
-                    'تم قبول عرضك',
-                    'قبل العميل عرضك وأصبح السعر المعتمد '.number_format((float) $lockedOffer->price_sar, 2).' ر.س',
+                    $assignment->status === 'queued' ? 'لديك طلب قادم' : 'تم قبول عرضك',
+                    'قبل العميل عرضك وأصبح السعر المعتمد '.number_format((float) $lockedOffer->price_sar, 2).' ر.س'
+                        .($assignment->status === 'queued' ? '، ويبدأ تلقائيًا بعد إنهاء طلبك الحالي' : ''),
                     'offers',
                     ['order_id' => $locked->public_id],
                 );
@@ -228,7 +179,7 @@ class OfferService
             }
 
             return $assignment;
-        });
+        }, 3);
     }
 
     public function withdraw(Offer $offer): Offer
@@ -239,7 +190,7 @@ class OfferService
                 throw new InvalidArgumentException('Only pending offers can be withdrawn');
             }
 
-            $locked->update(['status' => 'withdrawn']);
+            $locked->update(['status' => 'withdrawn', 'closed_reason' => 'captain_withdrew', 'closed_at' => now()]);
             $this->recomputeLowest(Order::query()->findOrFail($locked->order_id));
 
             return $locked->refresh();
@@ -249,7 +200,7 @@ class OfferService
     public function void(Offer $offer, int $adminId, ?string $reason = null): Offer
     {
         return DB::transaction(function () use ($offer, $adminId, $reason) {
-            $offer->update(['status' => 'voided']);
+            $offer->update(['status' => 'voided', 'closed_reason' => 'admin_voided', 'closed_at' => now()]);
             $this->audit->log(
                 action: 'offer.void',
                 entityType: 'offer',

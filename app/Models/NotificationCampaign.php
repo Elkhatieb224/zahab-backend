@@ -45,6 +45,17 @@ class NotificationCampaign extends Model
         return $this->hasMany(NotificationDelivery::class, 'campaign_id');
     }
 
+    /**
+     * Sent counts recipients with a saved notification; failed includes failed pushes.
+     */
+    public function refreshDeliveryCounts(): void
+    {
+        $this->update([
+            'sent_count' => $this->deliveries()->where('channel', 'in_app')->where('status', 'sent')->count(),
+            'failed_count' => $this->deliveries()->where('status', 'failed')->count(),
+        ]);
+    }
+
     public function creator(): BelongsTo
     {
         return $this->belongsTo(AdminUser::class, 'created_by_admin_id');

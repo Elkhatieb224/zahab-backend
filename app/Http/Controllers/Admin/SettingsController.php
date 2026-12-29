@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Setting;
 use App\Services\Audit\AuditLogger;
+use App\Services\Dispatch\DispatchSettings;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -19,11 +20,16 @@ class SettingsController extends Controller
         return view('admin.settings.index', compact('settings'));
     }
 
-    public function update(Request $request, AuditLogger $audit): RedirectResponse
+    public function update(Request $request, AuditLogger $audit, DispatchSettings $dispatch): RedirectResponse
     {
         $adminId = (int) auth('admin')->id();
         $values = $request->input('settings', []);
         $secrets = $request->input('secrets', []);
+
+        // Nothing is saved when one value is wrong, because these limits depend on each other.
+        if ($errors = $dispatch->errors($values)) {
+            return back()->withErrors($errors)->withInput();
+        }
 
         $updatedKeys = [];
 

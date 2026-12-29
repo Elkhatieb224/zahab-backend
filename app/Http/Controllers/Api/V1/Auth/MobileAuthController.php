@@ -6,9 +6,10 @@ use App\Http\Controllers\Api\V1\Concerns\ApiResponses;
 use App\Http\Controllers\Controller;
 use App\Models\Captain;
 use App\Models\Customer;
-use App\Models\OtpChallenge;
 use App\Models\User;
 use App\Models\WalletAccount;
+use App\Services\Otp\OtpService;
+use App\Services\Otp\VerificationTokens;
 use App\Support\SaudiPhone;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -19,6 +20,11 @@ class MobileAuthController extends Controller
 {
     use ApiResponses;
 
+    public function __construct(
+        private readonly OtpService $otp,
+        private readonly VerificationTokens $verifications,
+    ) {}
+
     public function requestOtp(Request $request): JsonResponse
     {
         $data = $request->validate([
@@ -28,33 +34,24 @@ class MobileAuthController extends Controller
         ]);
         $data['phone'] = SaudiPhone::normalize($data['phone']);
 
-        $length = (int) config('zahab.otp_length', 4);
-        $min = 10 ** ($length - 1);
-        $max = (10 ** $length) - 1;
-        $code = app()->environment('production')
-            ? (string) random_int($min, $max)
-            : str_pad('1234', $length, '0', STR_PAD_LEFT);
+        $hasAccount = User::query()
+            ->where('actor_type', $data['actor_type'])
+            ->where('phone', $data['phone'])
+            ->exists();
+        $isRegistering = $data['purpose'] === 'register';
 
-        OtpChallenge::query()->create([
-            'phone' => $data['phone'],
-            'actor_type' => $data['actor_type'],
-            'purpose' => $data['purpose'],
-            'code_hash' => Hash::make($code),
-            'expires_at' => now()->addSeconds((int) config('zahab.otp_ttl', 300)),
-            'attempts' => 0,
-        ]);
-
-        $payload = [
-            'sent' => true,
-            'ttl_seconds' => (int) config('zahab.otp_ttl', 300),
-            'otp_length' => $length,
-        ];
-
-        if (! app()->environment('production')) {
-            $payload['debug_code'] = $code;
+        if ($isRegistering && $hasAccount) {
+            return $this->phoneTaken();
         }
 
-        return $this->ok($payload);
+        // Without an account nothing is sent, and the answer does not reveal it.
+        return $this->ok($this->otp->send(
+            $data['phone'],
+            $data['actor_type'],
+            $data['purpose'],
+            $request->ip(),
+            deliver: $isRegistering || $hasAccount,
+        ));
     }
 
     public function verifyOtp(Request $request): JsonResponse
@@ -67,22 +64,15 @@ class MobileAuthController extends Controller
         ]);
         $data['phone'] = SaudiPhone::normalize($data['phone']);
 
-        $result = $this->consumeOtp($data['phone'], $data['actor_type'], $data['purpose'], $data['code']);
-        if ($result instanceof JsonResponse) {
-            return $result;
-        }
+        $this->otp->verify($data['phone'], $data['actor_type'], $data['purpose'], $data['code']);
 
         $user = User::query()
             ->where('actor_type', $data['actor_type'])
             ->where('phone', $data['phone'])
             ->first();
 
-        if ($data['purpose'] === 'register' && ! $user) {
-            return $this->ok([
-                'next' => 'complete_profile',
-                'verified' => true,
-                'verification_token' => $this->issueVerificationToken($data['phone'], $data['actor_type'], 'register'),
-            ]);
+        if ($data['purpose'] === 'register') {
+            return $user ? $this->phoneTaken() : $this->verified($data, 'complete_profile');
         }
 
         if (! $user) {
@@ -91,6 +81,11 @@ class MobileAuthController extends Controller
 
         if (! $user->isActive()) {
             return $this->error('account_inactive', 'Account inactive', 403);
+        }
+
+        // A reset code only allows a new password. It does not sign in.
+        if ($data['purpose'] === 'reset_password') {
+            return $this->verified($data, 'new_password');
         }
 
         return $this->ok($this->sessionPayload($user));
@@ -152,7 +147,7 @@ class MobileAuthController extends Controller
             ->exists();
 
         if ($exists) {
-            return $this->error('phone_taken', 'Phone already registered for this actor', 422);
+            return $this->phoneTaken();
         }
 
         $user = DB::transaction(function () use ($data) {
@@ -208,14 +203,18 @@ class MobileAuthController extends Controller
         $data = $request->validate([
             'phone' => ['required', 'string'],
             'actor_type' => ['required', 'in:customer,captain'],
-            'code' => ['required', 'string'],
+            'verification_token' => ['required', 'string'],
             'password' => ['required', 'string', 'min:8'],
         ]);
         $data['phone'] = SaudiPhone::normalize($data['phone']);
 
-        $result = $this->consumeOtp($data['phone'], $data['actor_type'], 'reset_password', $data['code']);
-        if ($result instanceof JsonResponse) {
-            return $result;
+        if (! $this->verifications->consume(
+            $data['verification_token'],
+            $data['phone'],
+            $data['actor_type'],
+            'reset_password',
+        )) {
+            return $this->verificationExpired();
         }
 
         $user = User::query()
@@ -232,6 +231,7 @@ class MobileAuthController extends Controller
             'token_version' => ((int) $user->token_version) + 1,
         ])->save();
         $user->tokens()->delete();
+        $user->deviceTokens()->delete();
 
         return $this->ok(['reset' => true]);
     }
@@ -301,6 +301,8 @@ class MobileAuthController extends Controller
             'token_version' => ((int) $user->token_version) + 1,
         ])->save();
         $user->tokens()->delete();
+        // Other devices are signed out; this one registers again with its new session.
+        $user->deviceTokens()->delete();
 
         return $this->ok($this->sessionPayload($user->fresh(['customer', 'captain'])));
     }
@@ -325,6 +327,7 @@ class MobileAuthController extends Controller
             'token_version' => ((int) $user->token_version) + 1,
         ])->save();
         $user->tokens()->delete();
+        $user->deviceTokens()->delete();
         $user->delete();
 
         return $this->ok(['deleted' => true]);
@@ -357,59 +360,22 @@ class MobileAuthController extends Controller
         )->plainTextToken;
     }
 
-    private function consumeOtp(string $phone, string $actorType, string $purpose, string $code): true|JsonResponse
-    {
-        $challenge = OtpChallenge::query()
-            ->where('phone', $phone)
-            ->where('actor_type', $actorType)
-            ->where('purpose', $purpose)
-            ->whereNull('consumed_at')
-            ->latest('id')
-            ->first();
-
-        if (! $challenge || $challenge->expires_at->isPast()) {
-            return $this->error('otp_invalid', 'OTP expired or missing', 422);
-        }
-
-        if ($challenge->attempts >= 5) {
-            return $this->error('otp_locked', 'Too many attempts', 429);
-        }
-
-        if (! Hash::check($code, $challenge->code_hash)) {
-            $challenge->increment('attempts');
-
-            return $this->error('otp_invalid', 'Invalid OTP', 422);
-        }
-
-        $challenge->forceFill(['consumed_at' => now()])->save();
-
-        return true;
-    }
-
     /**
      * @param  array<string, mixed>  $data
      */
     private function assertPhoneVerified(array $data): true|JsonResponse
     {
         if (! empty($data['verification_token'])) {
-            $ok = $this->consumeVerificationToken(
+            return $this->verifications->consume(
                 (string) $data['verification_token'],
                 $data['phone'],
                 $data['actor_type'],
                 'register',
-            );
-            if (! $ok) {
-                return $this->error('otp_invalid', 'Phone verification required', 422);
-            }
-
-            return true;
+            ) ? true : $this->verificationExpired();
         }
 
         if (! empty($data['otp_code'])) {
-            $result = $this->consumeOtp($data['phone'], $data['actor_type'], 'register', (string) $data['otp_code']);
-            if ($result instanceof JsonResponse) {
-                return $result;
-            }
+            $this->otp->verify($data['phone'], $data['actor_type'], 'register', (string) $data['otp_code']);
 
             return true;
         }
@@ -417,39 +383,30 @@ class MobileAuthController extends Controller
         return $this->error('otp_required', 'Phone verification required before registration', 422);
     }
 
-    private function issueVerificationToken(string $phone, string $actorType, string $purpose): string
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function verified(array $data, string $next): JsonResponse
     {
-        $token = bin2hex(random_bytes(24));
-        cache()->put($this->verificationCacheKey($token), [
-            'phone' => $phone,
-            'actor_type' => $actorType,
-            'purpose' => $purpose,
-        ], now()->addMinutes(15));
-
-        return $token;
+        return $this->ok([
+            'next' => $next,
+            'verified' => true,
+            'verification_token' => $this->verifications->issue(
+                $data['phone'],
+                $data['actor_type'],
+                $data['purpose'],
+            ),
+        ]);
     }
 
-    private function consumeVerificationToken(string $token, string $phone, string $actorType, string $purpose): bool
+    private function phoneTaken(): JsonResponse
     {
-        $payload = cache()->get($this->verificationCacheKey($token));
-        if (! is_array($payload)) {
-            return false;
-        }
-
-        $ok = ($payload['phone'] ?? null) === $phone
-            && ($payload['actor_type'] ?? null) === $actorType
-            && ($payload['purpose'] ?? null) === $purpose;
-
-        if ($ok) {
-            cache()->forget($this->verificationCacheKey($token));
-        }
-
-        return $ok;
+        return $this->error('phone_taken', 'رقم الجوال مسجل من قبل. سجّل الدخول.', 422);
     }
 
-    private function verificationCacheKey(string $token): string
+    private function verificationExpired(): JsonResponse
     {
-        return 'mobile_verify:'.$token;
+        return $this->error('verification_expired', 'انتهت صلاحية التحقق. اطلب رمزًا جديدًا.', 422);
     }
 
     private function nextFor(User $user): string

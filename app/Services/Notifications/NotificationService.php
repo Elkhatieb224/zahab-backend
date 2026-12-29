@@ -12,7 +12,7 @@ class NotificationService
     public function __construct(private readonly AuditLogger $audit) {}
 
     /**
-     * Persist in-app notification only. Push delivery is future integration.
+     * Saves the notification in the app inbox and pushes it to the user's devices.
      *
      * @param  array<string, mixed>|null  $data
      */
@@ -23,7 +23,7 @@ class NotificationService
             'title' => $title,
             'body' => $body,
             'is_read' => false,
-            'channel' => 'in_app',
+            'channel' => 'both',
             'category' => $category,
             'data_json' => $data,
             'created_at' => now(),

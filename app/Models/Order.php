@@ -40,7 +40,9 @@ class Order extends Model
         'pricing_snapshot_json',
         'coupon_code',
         'cancel_reason',
+        'cancel_note',
         'cancelled_by_actor',
+        'cancelled_by_user_id',
         'status_changed_at',
         'accepted_at',
         'picked_up_at',
@@ -145,6 +147,23 @@ class Order extends Model
         return $this->hasOne(Assignment::class);
     }
 
+    /**
+     * The assignment that counts now. A cancelled one only counts while the order itself is closed,
+     * so its captain loses access when the order is sent again.
+     */
+    public function currentAssignment(): ?Assignment
+    {
+        $assignment = $this->assignment;
+        $isClosed = in_array($this->status, ['delivered', 'cancelled'], true);
+
+        return $assignment && ($isClosed || in_array($assignment->status, ['active', 'queued'], true)) ? $assignment : null;
+    }
+
+    public function isHeldBy(int $captainUserId): bool
+    {
+        return (int) $this->currentAssignment()?->captain_user_id === $captainUserId;
+    }
+
     public function invoice(): HasOne
     {
         return $this->hasOne(Invoice::class);
@@ -165,9 +184,27 @@ class Order extends Model
         return $this->hasMany(OrderLocation::class)->orderByDesc('recorded_at');
     }
 
+    /**
+     * Position of the captain who holds the order now. Archived rows never match.
+     */
     public function latestLocation(): HasOne
     {
-        return $this->hasOne(OrderLocation::class)->latestOfMany('recorded_at');
+        return $this->hasOne(OrderLocation::class)->where('is_current', true);
+    }
+
+    public function tripPoints(): HasMany
+    {
+        return $this->hasMany(OrderTripPoint::class)->orderBy('id');
+    }
+
+    public function searchAttempts(): HasMany
+    {
+        return $this->hasMany(OrderSearchAttempt::class)->orderBy('attempt_no');
+    }
+
+    public function latestSearchAttempt(): HasOne
+    {
+        return $this->hasOne(OrderSearchAttempt::class)->latestOfMany();
     }
 
     public function receipts(): HasMany

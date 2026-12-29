@@ -3,6 +3,7 @@
 namespace Database\Seeders;
 
 use App\Models\Setting;
+use App\Services\Dispatch\DispatchSettings;
 use Illuminate\Database\Seeder;
 
 class SettingsSeeder extends Seeder
@@ -25,7 +26,6 @@ class SettingsSeeder extends Seeder
             'contact.working_hours' => ['group' => 'contact', 'label_ar' => 'أوقات العمل', 'label_en' => 'Working Hours', 'value' => ['value' => '08:00 - 23:59'], 'secret' => false],
 
             // Orders & Delivery
-            'offer_window_minutes' => ['group' => 'orders', 'label_ar' => 'مدة نافذة العروض (دقائق)', 'label_en' => 'Offer Window (Minutes)', 'value' => 15, 'secret' => false],
             'orders.stale_location_minutes' => ['group' => 'orders', 'label_ar' => 'تنبيه توقف الموقع بعد (دقائق)', 'label_en' => 'Stale Location Alert (Min)', 'value' => ['value' => 10], 'secret' => false],
             'orders.min_value_sar' => ['group' => 'orders', 'label_ar' => 'الحد الأدنى لقيمة الطلب (ر.س)', 'label_en' => 'Min Order Value (SAR)', 'value' => ['value' => 0], 'secret' => false],
             'orders.max_value_sar' => ['group' => 'orders', 'label_ar' => 'الحد الأقصى لقيمة الطلب (ر.س)', 'label_en' => 'Max Order Value (SAR)', 'value' => ['value' => 5000], 'secret' => false],
@@ -59,6 +59,8 @@ class SettingsSeeder extends Seeder
             'security.max_login_attempts' => ['group' => 'security', 'label_ar' => 'أقصى محاولات دخول قبل القفل', 'label_en' => 'Max Login Attempts', 'value' => ['value' => 5], 'secret' => false],
             'quality.low_rating_threshold' => ['group' => 'quality', 'label_ar' => 'عتبة التقييم المنخفض (نجوم)', 'label_en' => 'Low Rating Threshold (Stars)', 'value' => ['value' => 3], 'secret' => false],
         ];
+
+        DispatchSettings::install();
 
         foreach ($settings as $key => $meta) {
             Setting::query()->firstOrCreate(

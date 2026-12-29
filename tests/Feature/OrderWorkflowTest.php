@@ -15,6 +15,11 @@ class OrderWorkflowTest extends TestCase
 {
     use RefreshDatabase;
 
+    private const PLACES = [
+        'pickup_address' => 'الملقا', 'pickup_lat' => 24.71, 'pickup_lng' => 46.67,
+        'delivery_address' => 'العليا', 'delivery_lat' => 24.75, 'delivery_lng' => 46.70,
+    ];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -51,6 +56,7 @@ class OrderWorkflowTest extends TestCase
             'vehicle_class' => 'bike',
             'kyc_status' => 'approved',
             'presence' => 'online',
+            'last_lat' => 24.72, 'last_lng' => 46.67, 'last_location_at' => now(),
             'approved_at' => now(),
         ]);
 
@@ -58,6 +64,7 @@ class OrderWorkflowTest extends TestCase
         $create = $this->postJson('/api/v1/customer/orders', [
             'service_type' => ServiceType::DeliverItem->value,
             'title' => 'توصيل ظرف',
+            ...self::PLACES,
             'payload' => ['description' => 'ظرف'],
         ])->assertCreated();
 
@@ -72,7 +79,7 @@ class OrderWorkflowTest extends TestCase
             'price_sar' => 25.50,
             'eta_minutes' => 20,
             'distance_km' => 3.2,
-        ])->assertCreated();
+        ])->assertCreated()->assertJsonPath('data.distance_km', '1.11');
 
         Sanctum::actingAs($customerUser);
         $this->postJson("/api/v1/customer/orders/{$orderId}/offers/{$offer->json('data.id')}/accept")

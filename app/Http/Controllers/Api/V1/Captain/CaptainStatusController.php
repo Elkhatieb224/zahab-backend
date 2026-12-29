@@ -5,7 +5,7 @@ namespace App\Http\Controllers\Api\V1\Captain;
 use App\Domain\Orders\OrderStatus;
 use App\Http\Controllers\Api\V1\Concerns\ApiResponses;
 use App\Http\Controllers\Controller;
-use App\Http\Resources\OrderResource;
+use App\Http\Resources\CaptainOrderResource;
 use App\Models\Order;
 use App\Services\Orders\DeliveryCodeService;
 use App\Services\Orders\OrderService;
@@ -18,8 +18,7 @@ class CaptainStatusController extends Controller
 
     public function update(Request $request, Order $order, OrderService $orders, DeliveryCodeService $codes): JsonResponse
     {
-        $assignment = $order->assignment;
-        if (! $assignment || $assignment->captain_user_id !== $request->user()->id) {
+        if (! $order->isHeldBy((int) $request->user()->id)) {
             return $this->error('forbidden', 'Not your assignment', 403);
         }
 
@@ -39,12 +38,14 @@ class CaptainStatusController extends Controller
                 OrderStatus::from($data['status']),
                 null,
                 $data['note'] ?? null,
+                false,
+                (int) $request->user()->id,
             );
         } catch (\Throwable $e) {
             return $this->error('invalid_transition', $e->getMessage(), 422);
         }
 
-        return $this->ok(new OrderResource($order->load(['assignment.captainProfile', 'latestLocation', 'customerProfile'])));
+        return $this->ok(new CaptainOrderResource($order->load(CaptainOrderResource::RELATIONS)));
     }
 
     public function pickedUp(Request $request, Order $order, OrderService $orders, DeliveryCodeService $codes): JsonResponse
@@ -84,7 +85,7 @@ class CaptainStatusController extends Controller
             );
         }
 
-        return $this->ok(new OrderResource($order->load(['assignment.captainProfile', 'latestLocation', 'customerProfile'])));
+        return $this->ok(new CaptainOrderResource($order->load(CaptainOrderResource::RELATIONS)));
     }
 
     private function deliveryErrorCode(string $reason): string

@@ -34,6 +34,7 @@ class CaptainController extends Controller
     {
         $query = Captain::query()
             ->with(['user', 'serviceArea', 'currentVehicle'])
+            ->withExists(['assignments as is_on_trip' => fn ($a) => $a->where('status', 'active')])
             ->latest('user_id');
 
         if ($type = $request->string('driver_type')->toString()) {
@@ -43,7 +44,9 @@ class CaptainController extends Controller
             $query->where('kyc_status', $status);
         }
         if ($presence = $request->string('presence')->toString()) {
-            $query->where('presence', $presence);
+            $presence === 'on_trip'
+                ? $query->whereHas('assignments', fn ($a) => $a->where('status', 'active'))
+                : $query->where('presence', $presence);
         }
         if ($vehicle = $request->string('vehicle_class')->toString()) {
             $query->where('vehicle_class', $vehicle);

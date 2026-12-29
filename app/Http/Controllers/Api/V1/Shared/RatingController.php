@@ -29,7 +29,7 @@ class RatingController extends Controller
 
         if ($user->actor_type === 'customer' && (int) $order->customer_user_id === (int) $user->id) {
             $direction = 'customer_to_captain';
-        } elseif ($user->actor_type === 'captain' && (int) $order->assignment?->captain_user_id === (int) $user->id) {
+        } elseif ($user->actor_type === 'captain' && $order->isHeldBy((int) $user->id)) {
             $direction = 'captain_to_customer';
         } else {
             return $this->error('forbidden', 'Not allowed', 403);

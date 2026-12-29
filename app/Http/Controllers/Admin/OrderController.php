@@ -95,7 +95,9 @@ class OrderController extends Controller
             'payments',
             'refunds',
             'statusHistories',
-            'locations' => fn ($q) => $q->limit(30),
+            'latestLocation',
+            'tripPoints',
+            'searchAttempts.recipients.captainProfile',
             'messages',
             'ratings',
             'disputes',
@@ -110,7 +112,7 @@ class OrderController extends Controller
 
         $staleSetting = Setting::query()->find('orders.stale_location_minutes');
         $staleMinutes = (int) ($staleSetting?->value_json['value'] ?? 10);
-        $latestLocation = $order->locations->first();
+        $latestLocation = $order->latestLocation;
         $isLocationStale = $latestLocation
             && in_array($order->status, ['offerSelected', 'pickedUp', 'onTheWay'], true)
             && $latestLocation->recorded_at->lt(now()->subMinutes($staleMinutes));
@@ -248,7 +250,11 @@ class OrderController extends Controller
             'lng' => ['required', 'numeric', 'between:-180,180'],
         ]);
 
-        $orders->recordLocation($order, (float) $data['lat'], (float) $data['lng']);
+        try {
+            $orders->recordLocation($order, (float) $data['lat'], (float) $data['lng']);
+        } catch (InvalidArgumentException $e) {
+            return back()->withErrors($e->getMessage());
+        }
 
         return back()->with('status', 'تم تحديث إحداثيات التتبع اللحظي.');
     }

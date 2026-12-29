@@ -7,16 +7,21 @@ use App\Domain\Orders\OrderStatus;
 use App\Domain\Orders\ServiceType;
 use App\Models\Assignment;
 use App\Models\Captain;
-use App\Models\Offer;
 use App\Models\Order;
 use App\Models\OrderLocation;
+use App\Models\OrderSearchAttempt;
 use App\Models\OrderStatusHistory;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
+use App\Services\Dispatch\CaptainLocations;
+use App\Services\Dispatch\CaptainSlots;
+use App\Services\Dispatch\OrderDispatchService;
 use App\Services\Earnings\EarningService;
 use App\Services\Notifications\NotificationService;
 use App\Services\Pricing\PricingService;
+use App\Support\Geo;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 
 class OrderService
@@ -27,6 +32,9 @@ class OrderService
         private readonly EarningService $earnings,
         private readonly PricingService $pricing,
         private readonly NotificationService $notifications,
+        private readonly OrderDispatchService $dispatch,
+        private readonly CaptainSlots $slots,
+        private readonly CaptainLocations $captainLocations,
     ) {}
 
     /**
@@ -49,7 +57,7 @@ class OrderService
         $activeRule = $this->pricing->resolveRule($areaId, $serviceType->value);
         $snapshot = $this->pricing->snapshot($activeRule);
 
-        $locations = $this->extractLocations($payload, $extra);
+        $locations = $this->checkedLocations($serviceType, $this->extractLocations($payload, $extra));
 
         return DB::transaction(function () use ($customerUserId, $serviceType, $payload, $title, $couponCode, $extra, $areaId, $snapshot, $locations) {
             $order = Order::query()->create(array_merge([
@@ -70,6 +78,7 @@ class OrderService
             ]))));
 
             $this->recordHistory($order, null, OrderStatus::WaitingOffers->value, 'customer', $customerUserId, 'Order created');
+            $this->dispatch->start($order);
 
             return $order;
         });
@@ -81,21 +90,13 @@ class OrderService
         ?string $reason = null,
         ?int $adminId = null,
         bool $force = false,
+        ?int $actorUserId = null,
+        ?string $note = null,
     ): Order {
-        $status = OrderStatus::from($order->status);
+        $holderId = $this->slots->holderOf($order->id);
 
-        if ($actor === 'customer' && ! $this->stateMachine->customerMayCancel($status)) {
-            throw new InvalidArgumentException('Customer cannot cancel after pickup');
-        }
-
-        if (! $force) {
-            $this->stateMachine->assertTransition($status, OrderStatus::Cancelled);
-        } elseif (! $this->stateMachine->adminMayForce($status, OrderStatus::Cancelled)) {
-            throw new InvalidArgumentException('Cannot cancel terminal order');
-        }
-
-        return DB::transaction(function () use ($order, $actor, $reason, $adminId, $force) {
-            $locked = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+        return DB::transaction(function () use ($order, $actor, $reason, $adminId, $force, $actorUserId, $note, $holderId) {
+            $locked = $this->slots->lockOrder($order->id, $holderId);
             $status = OrderStatus::from($locked->status);
 
             if ($actor === 'customer' && ! $this->stateMachine->customerMayCancel($status)) {
@@ -108,67 +109,107 @@ class OrderService
             }
 
             $before = $locked->only(['status', 'cancel_reason', 'cancelled_by_actor']);
+            $holder = $this->openAssignment($locked);
 
             $locked->fill([
                 'status' => OrderStatus::Cancelled->value,
-                'cancel_reason' => $reason,
+                // The column holds 64 characters; a longer admin text is kept whole in the note.
+                'cancel_reason' => $reason === null ? null : mb_substr($reason, 0, 64),
+                'cancel_note' => $note ?? (mb_strlen((string) $reason) > 64 ? $reason : null),
                 'cancelled_by_actor' => $actor,
+                'cancelled_by_user_id' => $actorUserId,
                 'cancelled_at' => now(),
                 'status_changed_at' => now(),
             ])->save();
 
-            Offer::query()
-                ->where('order_id', $locked->id)
-                ->where('status', 'pending')
-                ->update(['status' => 'rejected']);
+            $this->dispatch->stop($locked, OrderSearchAttempt::CANCELLED, "{$actor}_cancelled");
+            $this->dispatch->closeOffers($locked, 'rejected', 'order_cancelled');
+            $this->recordHistory($locked, $status->value, OrderStatus::Cancelled->value, $actor, $adminId ?? $actorUserId, $note ? "{$reason}: {$note}" : $reason);
 
-            $this->recordHistory($locked, $status->value, OrderStatus::Cancelled->value, $actor, $adminId, $reason);
-
-            $locked->loadMissing('assignment');
-            if ($locked->assignment) {
-                Captain::query()->where('user_id', $locked->assignment->captain_user_id)->increment('cancelled_orders_count');
-                $captainUser = User::query()->find($locked->assignment->captain_user_id);
-                if ($captainUser) {
-                    $this->notifications->notifyUser($captainUser, 'أُلغي الطلب', 'أُلغي الطلب المعيَّن لك.', 'orders', ['order_id' => $locked->public_id]);
+            if ($holder) {
+                Captain::query()->where('user_id', $holder->captain_user_id)->increment('cancelled_orders_count');
+                $captainUser = User::query()->find($holder->captain_user_id);
+                if ($captainUser && $actor !== 'captain') {
+                    [$title, $body] = $holder->status === 'queued'
+                        ? ['أُلغي طلبك القادم', 'أُلغي الطلب القادم، وطلبك الحالي مستمر كما هو.']
+                        : ['أُلغي الطلب', 'أُلغي الطلب المعيَّن لك.'];
+                    $this->notifications->notifyUser($captainUser, $title, $body, 'orders', ['order_id' => $locked->public_id]);
                 }
             }
 
             $customer = User::query()->find($locked->customer_user_id);
             if ($customer && $actor !== 'customer') {
-                $this->notifications->notifyUser($customer, 'أُلغي الطلب', 'تم إلغاء طلبك.', 'orders', ['order_id' => $locked->public_id]);
+                $this->notifications->notifyUser($customer, 'أُلغي الطلب', self::cancelMessage($locked) ?? 'تم إلغاء طلبك.', 'orders', ['order_id' => $locked->public_id]);
             }
 
-            $order = $locked;
+            // Last, because it can start the captain's queued order.
+            $this->slots->release($locked, 'cancelled');
 
             $this->audit->log(
                 action: 'order.cancel',
                 entityType: 'order',
-                entityId: (string) $order->id,
+                entityId: (string) $locked->id,
                 before: $before,
-                after: $order->only(['status', 'cancel_reason', 'cancelled_by_actor']),
+                after: $locked->only(['status', 'cancel_reason', 'cancel_note', 'cancelled_by_actor', 'cancelled_by_user_id']),
                 reason: $reason,
                 actorAdminId: $adminId,
             );
 
-            return $order->refresh();
-        });
+            return $locked->refresh();
+        }, 3);
     }
 
-    public function transition(Order $order, OrderStatus $to, ?int $adminId = null, ?string $reason = null, bool $force = false): Order
+    /**
+     * Captains may drop their next order, but not the one they are working on.
+     */
+    public function cancelQueued(Order $order, int $captainUserId, string $reason, ?string $note = null): Order
     {
-        $from = OrderStatus::from($order->status);
+        return DB::transaction(function () use ($order, $captainUserId, $reason, $note) {
+            $locked = $this->slots->lockOrder($order->id, $captainUserId);
+            $holder = $this->openAssignment($locked);
 
-        if ($force) {
-            if (! $this->stateMachine->adminMayForce($from, $to)) {
-                throw new InvalidArgumentException('Forced transition not allowed');
+            if ((int) $holder?->captain_user_id !== $captainUserId) {
+                throw new InvalidArgumentException('Not your assignment');
             }
-        } else {
-            $this->stateMachine->assertTransition($from, $to);
+            if ($holder->status !== 'queued') {
+                throw new InvalidArgumentException('بدأ تنفيذ هذا الطلب، تواصل مع الدعم لإلغائه');
+            }
+
+            return $this->cancel($locked, 'captain', $reason, null, false, $captainUserId, $note);
+        }, 3);
+    }
+
+    /**
+     * What the customer reads when an order ended without being cancelled by them.
+     */
+    public static function cancelMessage(Order $order): ?string
+    {
+        if ($order->status !== OrderStatus::Cancelled->value) {
+            return null;
+        }
+        if ($order->cancelled_by_actor === 'captain') {
+            return 'اعتذر السائق عن تنفيذ طلبك، يمكنك إعادة إرسال الطلب';
         }
 
-        return DB::transaction(function () use ($order, $from, $to, $adminId, $reason, $force) {
-            $locked = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
-            $from = OrderStatus::from($locked->status);
+        return match ($order->cancel_reason) {
+            OrderSearchAttempt::NO_DRIVERS => 'لا يوجد سائقون متاحون بالقرب منك حاليًا',
+            OrderSearchAttempt::NO_OFFERS => 'لم يتقدم أي سائق بعرض على طلبك',
+            OrderSearchAttempt::OFFERS_EXPIRED, 'offer_window_expired' => 'انتهت مهلة البحث قبل اختيار عرض',
+            default => null,
+        };
+    }
+
+    public function transition(Order $order, OrderStatus $to, ?int $adminId = null, ?string $reason = null, bool $force = false, ?int $actorUserId = null): Order
+    {
+        if ($to === OrderStatus::Cancelled) {
+            return $this->cancel($order, $adminId ? 'admin' : 'system', $reason, $adminId, $force);
+        }
+
+        $holderId = $this->slots->holderOf($order->id);
+
+        return DB::transaction(function () use ($order, $to, $adminId, $reason, $force, $actorUserId, $holderId) {
+            $order = $this->slots->lockOrder($order->id, $holderId);
+            $from = OrderStatus::from($order->status);
             if ($force) {
                 if (! $this->stateMachine->adminMayForce($from, $to)) {
                     throw new InvalidArgumentException('Forced transition not allowed');
@@ -177,13 +218,24 @@ class OrderService
                 $this->stateMachine->assertTransition($from, $to);
             }
 
-            $order = $locked;
+            $holder = $this->openAssignment($order);
+            if ($holder?->status === 'queued' && $to !== OrderStatus::WaitingOffers) {
+                throw new InvalidArgumentException('هذا الطلب قادم، ويبدأ تلقائيًا بعد إنهاء الطلب الحالي');
+            }
+            // The captain who asked may have been replaced while this request was waiting.
+            if ($actorUserId !== null && (int) $holder?->captain_user_id !== $actorUserId) {
+                throw new InvalidArgumentException('Not your assignment');
+            }
+
             $before = ['status' => $from->value];
             $attrs = [
                 'status' => $to->value,
                 'status_changed_at' => now(),
             ];
 
+            if ($to === OrderStatus::WaitingOffers) {
+                $attrs += ['accepted_at' => null, 'price_sar' => null, 'delivery_fee_sar' => 0, 'offers_count' => 0];
+            }
             if ($to === OrderStatus::OfferSelected) {
                 $attrs['accepted_at'] = $order->accepted_at ?? now();
             }
@@ -196,26 +248,25 @@ class OrderService
             if ($to === OrderStatus::Delivered) {
                 $attrs['completed_at'] = now();
             }
-            if ($to === OrderStatus::Cancelled) {
-                $attrs['cancelled_at'] = now();
-                $attrs['cancel_reason'] = $reason;
-                $attrs['cancelled_by_actor'] = $adminId ? 'admin' : 'system';
-            }
 
             $order->fill($attrs)->save();
 
             $actorType = $adminId ? 'admin' : 'captain';
-            $this->recordHistory($order, $from->value, $to->value, $actorType, $adminId, $reason);
+            $this->recordHistory($order, $from->value, $to->value, $actorType, $adminId ?? $actorUserId, $reason);
 
+            if ($from === OrderStatus::WaitingOffers) {
+                $this->dispatch->stop($order, OrderSearchAttempt::CANCELLED, 'admin_forced_status');
+                $this->dispatch->closeOffers($order, 'rejected', 'admin_forced_status');
+            }
+            if ($to === OrderStatus::WaitingOffers) {
+                $this->slots->release($order, 'cancelled');
+                $this->dispatch->start($order);
+            }
             if ($to === OrderStatus::Delivered) {
                 $this->earnings->accrueOnDelivery($order);
-                $assignment = Assignment::query()->where('order_id', $order->id)->first();
-                if ($assignment) {
-                    $assignment->update([
-                        'status' => 'completed',
-                        'completed_at' => now(),
-                    ]);
-                    Captain::query()->where('user_id', $assignment->captain_user_id)->increment('trips_count');
+                if ($holder) {
+                    Captain::query()->where('user_id', $holder->captain_user_id)->increment('trips_count');
+                    $this->slots->release($order, 'completed');
                 }
             }
 
@@ -241,7 +292,7 @@ class OrderService
             }
 
             return $order->refresh();
-        });
+        }, 3);
     }
 
     public function reassign(Order $order, Captain $newCaptain, int $adminId, string $reason): Assignment
@@ -250,63 +301,60 @@ class OrderService
             throw new InvalidArgumentException('Target driver must be approved.');
         }
 
-        if (OrderStatus::from($order->status)->isTerminal()) {
-            throw new InvalidArgumentException('Cannot reassign a terminal order.');
-        }
+        $holderId = $this->slots->holderOf($order->id);
 
-        return DB::transaction(function () use ($order, $newCaptain, $adminId, $reason) {
-            $assignment = Assignment::query()->where('order_id', $order->id)->first();
-            $beforeCaptain = $assignment?->captain_user_id;
-
-            if ($assignment) {
-                $assignment->update([
-                    'captain_user_id' => $newCaptain->user_id,
-                    'assigned_at' => now(),
-                ]);
-            } else {
-                $offer = $order->offers()->latest('id')->first();
-                $offerId = $offer?->id;
-                if (! $offerId) {
-                    $createdOffer = $order->offers()->create([
-                        'captain_user_id' => $newCaptain->user_id,
-                        'price_sar' => $order->delivery_fee_sar > 0 ? $order->delivery_fee_sar : ($order->price_sar ?? 0),
-                        'eta_minutes' => 20,
-                        'courier_name_snapshot' => $newCaptain->full_name,
-                        'status' => 'accepted',
-                    ]);
-                    $offerId = $createdOffer->id;
-                }
-
-                $assignment = Assignment::query()->create([
-                    'order_id' => $order->id,
-                    'offer_id' => $offerId,
-                    'captain_user_id' => $newCaptain->user_id,
-                    'status' => 'active',
-                    'assigned_at' => now(),
-                ]);
-
-                if ($order->status === OrderStatus::WaitingOffers->value) {
-                    $order->update([
-                        'status' => OrderStatus::OfferSelected->value,
-                        'accepted_at' => now(),
-                        'status_changed_at' => now(),
-                    ]);
-                    $this->recordHistory($order, OrderStatus::WaitingOffers->value, OrderStatus::OfferSelected->value, 'admin', $adminId, 'Admin assignment: '.$reason);
-                }
+        return DB::transaction(function () use ($order, $newCaptain, $adminId, $reason, $holderId) {
+            $newCaptainId = (int) $newCaptain->user_id;
+            $order = $this->slots->lockOrder($order->id, $holderId, $newCaptainId);
+            if (OrderStatus::from($order->status)->isTerminal()) {
+                throw new InvalidArgumentException('Cannot reassign a terminal order.');
             }
+
+            $current = $this->openAssignment($order);
+            $previousId = $current ? (int) $current->captain_user_id : null;
+            $offerId = $current?->offer_id ?? $order->offers()->latest('id')->value('id') ?? $order->offers()->create([
+                'captain_user_id' => $newCaptainId,
+                'price_sar' => $order->delivery_fee_sar > 0 ? $order->delivery_fee_sar : ($order->price_sar ?? 0),
+                'eta_minutes' => 20,
+                'courier_name_snapshot' => $newCaptain->full_name,
+                'status' => 'accepted',
+            ])->id;
+
+            if ($order->status === OrderStatus::WaitingOffers->value) {
+                $order->update([
+                    'status' => OrderStatus::OfferSelected->value,
+                    'accepted_at' => now(),
+                    'status_changed_at' => now(),
+                ]);
+                $this->dispatch->stop($order, OrderSearchAttempt::ACCEPTED, 'admin_assigned');
+                $this->dispatch->closeOffers($order, 'rejected', 'admin_assigned');
+                $this->recordHistory($order, OrderStatus::WaitingOffers->value, OrderStatus::OfferSelected->value, 'admin', $adminId, 'Admin assignment: '.$reason);
+            }
+
+            $assignment = $this->slots->transfer($order, $this->slots->lock($newCaptainId), (int) $offerId);
 
             $this->audit->log(
                 action: 'order.reassign',
                 entityType: 'order',
                 entityId: (string) $order->id,
-                before: ['captain_user_id' => $beforeCaptain],
-                after: ['captain_user_id' => $newCaptain->user_id],
+                before: ['captain_user_id' => $previousId],
+                after: ['captain_user_id' => $newCaptainId],
                 reason: $reason,
                 actorAdminId: $adminId,
             );
 
+            if ($previousId !== $newCaptainId) {
+                $data = ['order_id' => $order->public_id];
+                if ($newUser = User::query()->find($newCaptainId)) {
+                    $this->notifications->notifyUser($newUser, 'أُسند إليك طلب', 'أسندت الإدارة طلبًا إليك.', 'orders', $data);
+                }
+                if ($previousId && $previousUser = User::query()->find($previousId)) {
+                    $this->notifications->notifyUser($previousUser, 'نُقل الطلب', 'نقلت الإدارة الطلب إلى سائق آخر.', 'orders', $data);
+                }
+            }
+
             return $assignment->refresh();
-        });
+        }, 3);
     }
 
     /**
@@ -353,81 +401,57 @@ class OrderService
         });
     }
 
-    public function recordLocation(Order $order, float $lat, float $lng, ?int $captainUserId = null, ?float $heading = null, ?float $speedKmh = null): OrderLocation
+    /**
+     * Admin correction of the assigned captain's position.
+     */
+    public function recordLocation(Order $order, float $lat, float $lng): OrderLocation
     {
-        return OrderLocation::query()->create([
-            'order_id' => $order->id,
-            'captain_user_id' => $captainUserId ?? $order->assignment?->captain_user_id,
-            'lat' => $lat,
-            'lng' => $lng,
-            'heading' => $heading,
-            'speed_kmh' => $speedKmh,
-            'recorded_at' => now(),
-            'created_at' => now(),
-        ]);
+        $captainId = $this->slots->holderOf($order->id)
+            ?? throw new InvalidArgumentException('لا يوجد سائق معيّن لهذا الطلب');
+
+        return $this->captainLocations->updateForOrder($order, $captainId, $lat, $lng);
     }
 
-    public function recordCaptainLocation(
-        Order $order,
-        int $captainUserId,
-        float $lat,
-        float $lng,
-        ?float $heading = null,
-        ?float $speedKmh = null,
-        ?\DateTimeInterface $recordedAt = null,
-    ): OrderLocation {
-        $order->loadMissing('assignment');
-        if (! $order->assignment || (int) $order->assignment->captain_user_id !== $captainUserId) {
-            throw new InvalidArgumentException('Not your assignment');
-        }
-
-        $status = OrderStatus::from($order->status);
-        if ($status->isTerminal() || $status === OrderStatus::WaitingOffers) {
-            throw new InvalidArgumentException('Location updates are not allowed for this order status');
-        }
-
-        $at = $recordedAt ? \Carbon\Carbon::parse($recordedAt) : now();
-        if ($at->gt(now()->addSeconds(30))) {
-            throw new InvalidArgumentException('Location timestamp is in the future');
-        }
-
-        $maxAge = (int) config('zahab.location_max_age_seconds', 120);
-        if ($at->lt(now()->subSeconds($maxAge))) {
-            throw new InvalidArgumentException('Location update is too old');
-        }
-
-        $latest = OrderLocation::query()
+    private function openAssignment(Order $order): ?Assignment
+    {
+        return Assignment::query()
             ->where('order_id', $order->id)
-            ->orderByDesc('recorded_at')
+            ->whereIn('status', ['active', 'queued'])
+            ->lockForUpdate()
             ->first();
+    }
 
-        if ($latest && $latest->recorded_at && $at->lte($latest->recorded_at)) {
-            throw new InvalidArgumentException('Stale location update');
+    /**
+     * Every order needs a delivery point and car trips need both. An item order may leave the pickup
+     * to the captain, but a pickup that is given must be complete.
+     *
+     * @param  array<string, mixed>  $locations
+     * @return array<string, mixed>
+     */
+    private function checkedLocations(ServiceType $type, array $locations): array
+    {
+        $needsPickup = in_array($type, [ServiceType::CarPeople, ServiceType::CarGoods], true)
+            || ($type === ServiceType::DeliverItem && trim((string) ($locations['pickup_address'] ?? '')) !== '');
+        $errors = [];
+
+        foreach (['pickup' => 'الاستلام', 'delivery' => 'التوصيل'] as $side => $label) {
+            $lat = $locations["{$side}_lat"] ?? null;
+            $lng = $locations["{$side}_lng"] ?? null;
+            $isRequired = $side === 'delivery' || $needsPickup;
+
+            if (($isRequired || $lat !== null || $lng !== null) && ! Geo::isValid($lat, $lng)) {
+                $errors["{$side}_lat"] = "حدد موقع {$label} على الخريطة";
+            }
+            if ($isRequired && trim((string) ($locations["{$side}_address"] ?? '')) === '') {
+                $errors["{$side}_address"] = "اكتب عنوان {$label}";
+            }
         }
 
-        $minInterval = (int) config('zahab.location_min_interval_seconds', 5);
-        if ($latest && $latest->recorded_at && $latest->recorded_at->gt(now()->subSeconds($minInterval))) {
-            $latest->fill([
-                'lat' => $lat,
-                'lng' => $lng,
-                'heading' => $heading,
-                'speed_kmh' => $speedKmh,
-                'recorded_at' => $at,
-            ])->save();
-
-            return $latest->refresh();
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
         }
 
-        return OrderLocation::query()->create([
-            'order_id' => $order->id,
-            'captain_user_id' => $captainUserId,
-            'lat' => $lat,
-            'lng' => $lng,
-            'heading' => $heading,
-            'speed_kmh' => $speedKmh,
-            'recorded_at' => $at,
-            'created_at' => now(),
-        ]);
+        return $locations;
     }
 
     /**

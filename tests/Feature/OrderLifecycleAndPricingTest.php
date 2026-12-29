@@ -59,6 +59,8 @@ class OrderLifecycleAndPricingTest extends TestCase
         $order = $orders->create($customerUser->id, DomainServiceType::StoreOrder, [
             'pickup_address' => 'متجر زهاب المركزي',
             'delivery_address' => 'حي الملقا، الرياض',
+            'delivery_lat' => 24.80,
+            'delivery_lng' => 46.61,
             'notes' => 'أغراض منزلية',
         ], 'طلب مقاضي');
         $this->assertSame(OrderStatus::WaitingOffers->value, $order->status);

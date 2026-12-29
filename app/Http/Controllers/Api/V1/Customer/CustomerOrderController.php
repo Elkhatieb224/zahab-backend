@@ -5,32 +5,36 @@ namespace App\Http\Controllers\Api\V1\Customer;
 use App\Domain\Orders\ServiceType;
 use App\Http\Controllers\Api\V1\Concerns\ApiResponses;
 use App\Http\Controllers\Controller;
+use App\Http\Resources\CustomerOrderResource;
 use App\Http\Resources\OfferResource;
-use App\Http\Resources\OrderResource;
 use App\Models\Offer;
 use App\Models\Order;
 use App\Models\User;
+use App\Services\Dispatch\OrderDispatchService;
 use App\Services\Offers\OfferService;
 use App\Services\Orders\DeliveryCodeService;
 use App\Services\Orders\OrderService;
+use DomainException;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use InvalidArgumentException;
 use ValueError;
 
 class CustomerOrderController extends Controller
 {
     use ApiResponses;
 
-    public function index(Request $request, OfferService $offers): JsonResponse
+    public function index(Request $request, OrderDispatchService $dispatch): JsonResponse
     {
         /** @var User $user */
         $user = $request->user();
-        $offers->expireStaleWaitingOrders();
+        $dispatch->settleForCustomer((int) $user->id);
 
         $tab = $request->string('tab', 'current')->toString();
         $query = Order::query()
-            ->with(['assignment.captainProfile', 'latestLocation', 'customerProfile'])
+            ->with(CustomerOrderResource::RELATIONS)
             ->where('customer_user_id', $user->id)
             ->latest('id');
 
@@ -40,7 +44,7 @@ class CustomerOrderController extends Controller
 
         return $this->paginated(
             $query->paginate($this->perPage($request))
-                ->through(fn (Order $o) => (new OrderResource($o))->resolve())
+                ->through(fn (Order $o) => (new CustomerOrderResource($o))->resolve())
         );
     }
 
@@ -86,19 +90,18 @@ class CustomerOrderController extends Controller
             ])),
         );
 
-        return $this->ok(new OrderResource($order), 201);
+        return $this->ok($this->present($order), 201);
     }
 
-    public function show(Request $request, Order $order, OfferService $offers): JsonResponse
+    public function show(Request $request, Order $order, OrderDispatchService $dispatch): JsonResponse
     {
         if ($request->user()->id !== $order->customer_user_id) {
             return $this->error('forbidden', 'Not your order', 403);
         }
 
-        $offers->expireStaleWaitingOrders();
-        $order->refresh()->load(['offers', 'assignment.captainProfile', 'latestLocation', 'customerProfile', 'invoice']);
+        $dispatch->settle($order);
 
-        return $this->ok(new OrderResource($order));
+        return $this->ok($this->present($order));
     }
 
     public function cancel(Request $request, Order $order, OrderService $orders): JsonResponse
@@ -112,23 +115,38 @@ class CustomerOrderController extends Controller
         ]);
 
         try {
-            $order = $orders->cancel($order, 'customer', $data['reason'] ?? 'customer_cancel');
-        } catch (\Throwable $e) {
+            $order = $orders->cancel($order, 'customer', $data['reason'] ?? 'customer_cancel', actorUserId: (int) $request->user()->id);
+        } catch (InvalidArgumentException|DomainException $e) {
             return $this->error('invalid_transition', $e->getMessage(), 422);
         }
 
-        return $this->ok(new OrderResource($order));
+        return $this->ok($this->present($order));
     }
 
-    public function offers(Request $request, Order $order, OfferService $offers): JsonResponse
+    public function resend(Request $request, Order $order, OrderDispatchService $dispatch): JsonResponse
     {
         if ($request->user()->id !== $order->customer_user_id) {
             return $this->error('forbidden', 'Not your order', 403);
         }
 
-        $offers->expireStaleWaitingOrders();
+        try {
+            $order = $dispatch->resend($order, (int) $request->user()->id);
+        } catch (InvalidArgumentException $e) {
+            return $this->error('resend_unavailable', $e->getMessage(), 422);
+        }
 
-        return $this->ok(OfferResource::collection($order->offers()->latest('id')->get()));
+        return $this->ok($this->present($order));
+    }
+
+    public function offers(Request $request, Order $order, OrderDispatchService $dispatch): JsonResponse
+    {
+        if ($request->user()->id !== $order->customer_user_id) {
+            return $this->error('forbidden', 'Not your order', 403);
+        }
+
+        $dispatch->settle($order);
+
+        return $this->ok(OfferResource::collection($this->currentOffers($order)));
     }
 
     public function acceptOffer(Request $request, Order $order, Offer $offer, OfferService $offers): JsonResponse
@@ -139,33 +157,11 @@ class CustomerOrderController extends Controller
 
         try {
             $offers->accept($order, $offer);
-        } catch (\Throwable $e) {
+        } catch (InvalidArgumentException|DomainException $e) {
             return $this->error('invalid_transition', $e->getMessage(), 422);
         }
 
-        return $this->ok(new OrderResource($order->fresh(['offers', 'assignment.captainProfile', 'latestLocation'])));
-    }
-
-    public function location(Request $request, Order $order): JsonResponse
-    {
-        if ($request->user()->id !== $order->customer_user_id) {
-            return $this->error('forbidden', 'Not your order', 403);
-        }
-
-        $order->loadMissing(['latestLocation', 'assignment.captainProfile']);
-        $location = $order->latestLocation;
-
-        return $this->ok([
-            'order_id' => $order->public_id,
-            'status' => $order->status,
-            'location' => $location ? [
-                'lat' => (float) $location->lat,
-                'lng' => (float) $location->lng,
-                'heading' => $location->heading !== null ? (float) $location->heading : null,
-                'speed_kmh' => $location->speed_kmh !== null ? (float) $location->speed_kmh : null,
-                'recorded_at' => optional($location->recorded_at)?->toIso8601String(),
-            ] : null,
-        ]);
+        return $this->ok($this->present($order));
     }
 
     public function deliveryCode(Request $request, Order $order, DeliveryCodeService $codes): JsonResponse
@@ -187,5 +183,29 @@ class CustomerOrderController extends Controller
 
             return $this->error('delivery_code_unavailable', $message, $status);
         }
+    }
+
+    private function present(Order $order): CustomerOrderResource
+    {
+        $order->refresh()->load([...CustomerOrderResource::RELATIONS, 'invoice']);
+        $order->setRelation('offers', $this->currentOffers($order));
+
+        return new CustomerOrderResource($order);
+    }
+
+    /**
+     * Offers of the latest attempt only. Older ones stay in the database for the admin.
+     *
+     * @return Collection<int, Offer>
+     */
+    private function currentOffers(Order $order): Collection
+    {
+        $attemptId = $order->latestSearchAttempt()->value('id');
+
+        return $order->offers()
+            ->when($attemptId, fn ($q) => $q->where('search_attempt_id', $attemptId))
+            ->whereNotIn('status', ['withdrawn', 'voided'])
+            ->latest('id')
+            ->get();
     }
 }

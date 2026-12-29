@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Enums\OrderStatus;
 use App\Enums\ServiceType;
 use App\Http\Controllers\Controller;
+use App\Models\Assignment;
 use App\Models\Captain;
 use App\Models\CarRentalLead;
 use App\Models\Customer;
@@ -81,7 +82,7 @@ class DashboardController extends Controller
         $companyDrivers = Captain::query()->where('driver_type', Captain::TYPE_COMPANY)->count();
         $independentDrivers = Captain::query()->where('driver_type', Captain::TYPE_INDEPENDENT)->count();
         $onlineDrivers = Captain::query()->where('presence', 'online')->where('kyc_status', 'approved')->count();
-        $onTripDrivers = Captain::query()->where('presence', 'on_trip')->count();
+        $onTripDrivers = Assignment::query()->where('status', 'active')->distinct()->count('captain_user_id');
 
         $totalOrders = Order::query()->count();
         $totalCompleted = Order::query()->where('status', OrderStatus::Delivered->value)->count();
@@ -149,6 +150,7 @@ class DashboardController extends Controller
         // Real active order locations (NO hardcoded fake dots!)
         $liveLocations = OrderLocation::query()
             ->with(['order', 'captain'])
+            ->where('is_current', true)
             ->whereHas('order', fn ($q) => $q->whereIn('status', $inProgressStatuses))
             ->latest('recorded_at')
             ->limit(12)

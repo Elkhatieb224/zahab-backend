@@ -21,6 +21,11 @@ class VerticalSliceTest extends TestCase
 {
     use RefreshDatabase;
 
+    private const PLACES = [
+        'pickup_address' => 'الملقا', 'pickup_lat' => 24.71, 'pickup_lng' => 46.67,
+        'delivery_address' => 'العليا', 'delivery_lat' => 24.75, 'delivery_lng' => 46.70,
+    ];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -78,7 +83,7 @@ class VerticalSliceTest extends TestCase
         $this->flushHeaders();
         $captainUser->unsetRelation('captain');
         Sanctum::actingAs($captainUser);
-        $this->postJson('/api/v1/captain/presence', ['presence' => 'online'])->assertOk();
+        $this->postJson('/api/v1/captain/presence', ['presence' => 'online', 'lat' => 24.72, 'lng' => 46.67])->assertOk();
         $this->postJson("/api/v1/captain/orders/{$orderId}/offers", [
             'price_sar' => 30,
             'eta_minutes' => 10,
@@ -223,6 +228,7 @@ class VerticalSliceTest extends TestCase
         $publicId = $this->postJson('/api/v1/customer/orders', [
             'service_type' => ServiceType::DeliverItem->value,
             'title' => 'ظرف',
+            ...self::PLACES,
             'payload' => ['description' => 'ظرف'],
         ])->assertCreated()->json('data.id');
 

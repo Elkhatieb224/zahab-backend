@@ -55,7 +55,8 @@ class NotificationController extends Controller
             'body_en' => ['nullable', 'string', 'max:2000'],
             'template_id' => ['nullable', 'exists:notification_templates,id'],
             'audience_type' => ['required', 'in:all_users,all_customers,specific_customers,all_drivers,company_drivers,independent_drivers,specific_drivers,custom_segment'],
-            'user_ids' => ['nullable', 'array'],
+            'user_ids' => ['nullable', 'array', 'required_if:audience_type,specific_customers,specific_drivers'],
+            'user_ids.*' => ['integer', 'exists:users,id'],
             'service_area_id' => ['nullable', 'exists:service_areas,id'],
             'account_status' => ['nullable', 'in:active,suspended,banned'],
             'registered_from' => ['nullable', 'date'],
@@ -86,9 +87,11 @@ class NotificationController extends Controller
             'scheduled_at' => $data['scheduled_at'] ?? null,
         ], (int) auth('admin')->id());
 
-        return back()->with('status', $campaign->status === 'scheduled'
-            ? 'تمت جدولة حملة الإشعارات بنجاح.'
-            : "تم إرسال الحملة إلى {$campaign->sent_count} مستلم (فشل: {$campaign->failed_count}).");
+        return back()->with('status', match ($campaign->status) {
+            'scheduled' => 'تمت جدولة حملة الإشعارات بنجاح.',
+            'sending' => 'بدأ إرسال الحملة، وستظهر النتيجة في سجل الإرسال.',
+            default => "تم إرسال الحملة إلى {$campaign->sent_count} مستلم (فشل: {$campaign->failed_count}).",
+        });
     }
 
     public function retryCampaign(NotificationCampaign $campaign, CampaignService $campaigns): RedirectResponse

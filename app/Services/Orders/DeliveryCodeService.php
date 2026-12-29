@@ -5,6 +5,7 @@ namespace App\Services\Orders;
 use App\Domain\Orders\OrderStatus;
 use App\Models\Order;
 use App\Services\Audit\AuditLogger;
+use App\Services\Dispatch\CaptainSlots;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -15,6 +16,7 @@ class DeliveryCodeService
     public function __construct(
         private readonly OrderService $orders,
         private readonly AuditLogger $audit,
+        private readonly CaptainSlots $slots,
     ) {}
 
     public function issue(Order $order): void
@@ -81,39 +83,39 @@ class DeliveryCodeService
     {
         $normalized = preg_replace('/\D+/', '', $code) ?? '';
 
-        return DB::transaction(function () use ($order, $captainUserId, $normalized) {
-            $locked = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
-            $locked->loadMissing('assignment');
+        // A refusal is returned, not thrown, so the failed attempt is saved and counted.
+        $result = DB::transaction(function () use ($order, $captainUserId, $normalized) {
+            $locked = $this->slots->lockOrder($order->id, $captainUserId);
 
-            if (! $locked->assignment || (int) $locked->assignment->captain_user_id !== $captainUserId) {
+            if (! $locked->isHeldBy($captainUserId)) {
                 $this->recordResult($locked, 'forbidden');
-                throw new InvalidArgumentException('Not your assignment');
+                return 'Not your assignment';
             }
 
             if ($locked->status === OrderStatus::Delivered->value || $locked->delivery_code_used_at !== null) {
                 $this->recordResult($locked, 'already_used');
-                throw new InvalidArgumentException('Delivery code already used');
+                return 'Delivery code already used';
             }
 
             if ($locked->status !== OrderStatus::OnTheWay->value) {
                 $this->recordResult($locked, 'invalid_status');
-                throw new InvalidArgumentException('Order is not ready for delivery');
+                return 'Order is not ready for delivery';
             }
 
             if (! $locked->delivery_code_hash) {
                 $this->recordResult($locked, 'missing');
-                throw new InvalidArgumentException('Delivery code is missing');
+                return 'Delivery code is missing';
             }
 
             if ($locked->delivery_code_expires_at && $locked->delivery_code_expires_at->isPast()) {
                 $this->recordResult($locked, 'expired');
-                throw new InvalidArgumentException('Delivery code expired');
+                return 'Delivery code expired';
             }
 
             $maxAttempts = max(1, (int) config('zahab.delivery_code_max_attempts', 5));
             if ((int) $locked->delivery_code_attempts >= $maxAttempts) {
                 $this->recordResult($locked, 'locked');
-                throw new InvalidArgumentException('Delivery code attempts exceeded');
+                return 'Delivery code attempts exceeded';
             }
 
             if (strlen($normalized) !== 4 || ! Hash::check($normalized, $locked->delivery_code_hash)) {
@@ -126,7 +128,7 @@ class DeliveryCodeService
                     entityId: (string) $locked->id,
                     after: ['result' => 'rejected'],
                 );
-                throw new InvalidArgumentException('Invalid delivery code');
+                return 'Invalid delivery code';
             }
 
             $locked->forceFill([
@@ -136,7 +138,7 @@ class DeliveryCodeService
                 'delivery_code_cipher' => null,
             ])->save();
 
-            $delivered = $this->orders->transition($locked->fresh(), OrderStatus::Delivered);
+            $delivered = $this->orders->transition($locked->fresh(), OrderStatus::Delivered, actorUserId: $captainUserId);
 
             $this->audit->log(
                 action: 'order.delivery_verify',
@@ -146,7 +148,13 @@ class DeliveryCodeService
             );
 
             return $delivered;
-        });
+        }, 3);
+
+        if (is_string($result)) {
+            throw new InvalidArgumentException($result);
+        }
+
+        return $result;
     }
 
     private function recordResult(Order $order, string $result): void

@@ -26,6 +26,21 @@
                     </select>
                 </div>
                 <div class="form-field">
+                    <label>المستلمون (للعملاء أو السائقين المحددين)</label>
+                    <select class="form-control" name="user_ids[]" multiple size="4">
+                        <optgroup label="العملاء">
+                            @foreach ($customers as $c)
+                                <option value="{{ $c->user_id }}">{{ $c->full_name }} — {{ $c->user?->phone }}</option>
+                            @endforeach
+                        </optgroup>
+                        <optgroup label="السائقون">
+                            @foreach ($drivers as $d)
+                                <option value="{{ $d->user_id }}">{{ $d->full_name }} — {{ $d->user?->phone }}</option>
+                            @endforeach
+                        </optgroup>
+                    </select>
+                </div>
+                <div class="form-field">
                     <label>قالب محفوظ (اختياري)</label>
                     <select class="form-control" name="template_id">
                         <option value="">— بدون قالب —</option>
@@ -89,10 +104,10 @@
             <tr>
                 <td><strong>{{ $c->title_ar }}</strong></td>
                 <td><span class="chip chip-selected">{{ $c->audience_type }}</span></td>
-                <td>{{ $c->total_targeted }}</td>
+                <td>{{ $c->total_recipients }}</td>
                 <td>{{ $c->sent_count }}</td>
                 <td>{{ $c->failed_count }}</td>
-                <td><span class="chip {{ $c->status === 'completed' ? 'chip-done' : 'chip-waiting' }}">{{ $c->status }}</span></td>
+                <td><span class="chip {{ $c->status === 'sent' ? 'chip-done' : 'chip-waiting' }}">{{ $c->status }}</span></td>
                 <td>{{ $c->created_at?->format('Y-m-d H:i') }}</td>
                 <td>
                     @if ($c->failed_count > 0)

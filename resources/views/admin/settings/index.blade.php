@@ -11,6 +11,8 @@
         'platform' => 'إعدادات المنصة والهوية',
         'orders' => 'إعدادات الطلبات والتوصيل',
         'delivery' => 'إعدادات التوصيل',
+        'dispatch' => 'إعدادات البحث عن السائقين',
+        'tracking' => 'إعدادات تحديث موقع السائق',
         'finance' => 'الإعدادات المالية والضريبة',
         'payments' => 'إعدادات بوابات الدفع',
         'integrations' => 'الربط الخارجي والخرائط والإشعارات',
@@ -26,11 +28,23 @@
     $hiddenKeys = ['platform.logo_url', 'gas.large_sar', 'commission.rule'];
 
     $fieldHints = [
+        'dispatch.initial_radius_km' => 'نصف القطر الذي يبدأ به البحث حول موقع الاستلام (خط مستقيم)',
+        'dispatch.max_radius_km' => 'لا يتجاوز البحث هذه المسافة، ويجب ألا تقل عن المسافة الابتدائية',
+        'dispatch.stage_seconds' => 'بعد كل مدة يعاد البحث عن سائقين جدد، ويزيد النطاق إذا كان التوسع مفعّلًا ولا يوجد عرض',
+        'offer_window_minutes' => 'بعد انتهائها دون قبول عرض يُلغى الطلب تلقائيًا ويمكن للعميل إعادة إرساله',
+        'dispatch.location_ttl_available_minutes' => 'السائق المتصل بموقع أقدم من ذلك لا تصله طلبات حتى يتحدث موقعه، ولا يتحول إلى غير متصل',
+        'dispatch.location_ttl_trip_minutes' => 'تُطبق على السائق في الطريق عند استقباله طلبًا قادمًا، ويجب أن تزيد عن أقصى فاصل للتحديث',
+        'tracking.min_interval_seconds' => 'لا يرسل التطبيق الموقع أسرع من ذلك حتى عند السرعة العالية',
+        'tracking.max_interval_seconds' => 'يرسل التطبيق الموقع أثناء الرحلة مرة على الأقل كل هذه المدة حتى عند التوقف',
+        'tracking.fast_speed_kmh' => 'فوق هذه السرعة يعتمد التطبيق أقل فاصل، وتحتها يخف التحديث',
         'tax.enabled' => 'تحديد ما إذا كان يتم احتساب ضريبة القيمة المضافة على رسوم التوصيل',
         'tax.rate_percent' => 'النسبة المئوية للضريبة المطبّقة على رسوم التوصيل (مثلاً 15%)',
         'wallet.max_single_adjustment_sar' => 'أقصى مبلغ يمكن إضافته أو خصمه في عملية تعديل واحدة لمحفظة العميل أو السائق',
         'platform.maintenance_mode' => 'عند التفعيل يتم إيقاف استقبال الطلبات الجديدة مؤقتاً للصيانة',
         'payment.stub_only' => 'عند التفعيل يعمل الدفع بالوضع التجريبي دون خصم فعلي من البطاقات',
+        'firebase.project_id' => 'غير مستخدم — القيمة الفعلية FIREBASE_PROJECT_ID في ملف ‎.env على السيرفر',
+        'firebase.database_url' => 'غير مستخدم — القيمة الفعلية FIREBASE_DATABASE_URL في ملف ‎.env على السيرفر',
+        'firebase.server_key' => 'غير مستخدم — أوقفت Google هذا المفتاح، والإرسال يعمل بملف Service Account على السيرفر',
     ];
 @endphp
 
@@ -80,7 +94,7 @@
                                     <option value="false" @selected($rawVal === false)>معطّل (لا)</option>
                                 </select>
                             @else
-                                <input class="form-control" name="settings[{{ $s->key }}]" value="{{ $display }}">
+                                <input class="form-control" name="settings[{{ $s->key }}]" value="{{ old('settings')[$s->key] ?? $display }}">
                             @endif
                             @if ($hint)
                                 <div style="font-size:11.5px;color:var(--zh-ink-3);margin-top:4px;">{{ $hint }}</div>

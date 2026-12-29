@@ -23,6 +23,7 @@ components:
             code: { type: string }
             message: { type: string }
             required_permission: { type: string }
+            retry_after: { type: integer }
             details: { type: object }
     PaginatedMeta:
       type: object
@@ -34,7 +35,7 @@ paths:
   /auth/otp/request:
     post:
       tags: [Auth]
-      summary: Request OTP (stub in non-production)
+      summary: Send an OTP by SMS (fixed test code in non-production while SMS is off)
       requestBody:
         required: true
         content:
@@ -47,15 +48,82 @@ paths:
                 actor_type: { type: string, enum: [customer, captain] }
                 purpose: { type: string, enum: [register, login, reset_password] }
       responses:
-        "200": { description: OTP accepted }
+        "200":
+          description: >-
+            Accepted. Returns ttl_seconds, resend_after_seconds and otp_length.
+            Numbers without an account get the same answer for login and reset_password.
+        "422":
+          description: invalid_phone, or phone_taken when registering
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: otp_cooldown or otp_send_limit, with retry_after in seconds
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: sms_unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /auth/otp/verify:
     post:
       tags: [Auth]
-      summary: Verify OTP and issue token when user exists
+      summary: Verify an OTP. It works once
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, actor_type, purpose, code]
+              properties:
+                phone: { type: string }
+                actor_type: { type: string, enum: [customer, captain] }
+                purpose: { type: string, enum: [register, login, reset_password] }
+                code: { type: string }
       responses:
-        "200": { description: Verified }
+        "200":
+          description: >-
+            login returns a session. register and reset_password return a
+            single-use verification_token for the next step.
         "422":
-          description: Invalid OTP
+          description: otp_invalid or otp_expired
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: otp_locked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /auth/password/forgot:
+    post:
+      tags: [Auth]
+      summary: Same as /auth/otp/request with purpose reset_password
+      responses:
+        "200": { description: Accepted }
+  /auth/password/reset:
+    post:
+      tags: [Auth]
+      summary: Set a new password with the verification_token of a reset_password OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, actor_type, verification_token, password]
+              properties:
+                phone: { type: string }
+                actor_type: { type: string, enum: [customer, captain] }
+                verification_token: { type: string }
+                password: { type: string, minLength: 8 }
+      responses:
+        "200": { description: Password changed and all sessions ended }
+        "422":
+          description: verification_expired
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

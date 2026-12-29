@@ -34,7 +34,7 @@ class SupportService
             if ($user->actor_type === 'customer' && (int) $order->customer_user_id !== (int) $user->id) {
                 throw new InvalidArgumentException('Order does not belong to customer');
             }
-            if ($user->actor_type === 'captain' && (int) $order->assignment?->captain_user_id !== (int) $user->id) {
+            if ($user->actor_type === 'captain' && ! $order->isHeldBy((int) $user->id)) {
                 throw new InvalidArgumentException('Order is not assigned to this captain');
             }
             $resolvedOrderId = $order->id;

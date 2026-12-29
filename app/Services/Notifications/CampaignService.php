@@ -8,12 +8,16 @@ use App\Models\NotificationCampaign;
 use App\Models\NotificationDelivery;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
+use App\Services\Firebase\FirebaseDispatcher;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 
 class CampaignService
 {
-    public function __construct(private readonly AuditLogger $audit) {}
+    public function __construct(
+        private readonly AuditLogger $audit,
+        private readonly FirebaseDispatcher $firebase,
+    ) {}
 
     /**
      * Resolve recipient users based on audience_type & filters_json.
@@ -106,9 +110,6 @@ class CampaignService
     {
         $users = $this->resolveAudienceQuery($campaign->audience_type, $campaign->filters_json ?? [])->get();
 
-        $sent = 0;
-        $failed = 0;
-
         foreach ($users as $user) {
             $dedupKey = "campaign:{$campaign->id}:user:{$user->id}";
 
@@ -118,20 +119,7 @@ class CampaignService
 
             try {
                 DB::transaction(function () use ($campaign, $user, $dedupKey) {
-                    $notif = AppNotification::query()->create([
-                        'user_id' => $user->id,
-                        'title' => $campaign->title_ar,
-                        'body' => $campaign->body_ar,
-                        'is_read' => false,
-                        'channel' => 'in_app',
-                        'category' => 'campaign',
-                        'data_json' => [
-                            'campaign_id' => $campaign->id,
-                            'title_en' => $campaign->title_en,
-                            'body_en' => $campaign->body_en,
-                        ],
-                        'created_at' => now(),
-                    ]);
+                    $notif = $this->createNotification($campaign, $user->id);
 
                     NotificationDelivery::query()->create([
                         'campaign_id' => $campaign->id,
@@ -144,27 +132,24 @@ class CampaignService
                         'sent_at' => now(),
                     ]);
                 });
-                $sent++;
             } catch (\Throwable $e) {
-                NotificationDelivery::query()->create([
+                NotificationDelivery::query()->firstOrCreate(['dedup_key' => $dedupKey], [
                     'campaign_id' => $campaign->id,
                     'user_id' => $user->id,
-                    'dedup_key' => $dedupKey,
                     'channel' => 'in_app',
                     'status' => 'failed',
                     'attempts' => 1,
-                    'error_message' => substr($e->getMessage(), 0, 500),
+                    'error_message' => mb_substr($e->getMessage(), 0, 500),
                 ]);
-                $failed++;
             }
         }
 
+        // Counted from the saved rows, so a repeated job run keeps the right totals.
+        $campaign->refreshDeliveryCounts();
         $campaign->update([
-            'status' => $failed > 0 && $sent === 0 ? 'failed' : 'sent',
+            'status' => $campaign->failed_count > 0 && $campaign->sent_count === 0 ? 'failed' : 'sent',
             'sent_at' => now(),
             'total_recipients' => $users->count(),
-            'sent_count' => $sent,
-            'failed_count' => $failed,
         ]);
 
         return $campaign->refresh();
@@ -180,17 +165,15 @@ class CampaignService
         $recovered = 0;
 
         foreach ($failedDeliveries as $delivery) {
+            if ($delivery->channel === 'push') {
+                $this->firebase->resend($delivery);
+                $recovered++;
+
+                continue;
+            }
+
             try {
-                $notif = AppNotification::query()->create([
-                    'user_id' => $delivery->user_id,
-                    'title' => $campaign->title_ar,
-                    'body' => $campaign->body_ar,
-                    'is_read' => false,
-                    'channel' => $delivery->channel,
-                    'category' => 'campaign',
-                    'data_json' => ['campaign_id' => $campaign->id],
-                    'created_at' => now(),
-                ]);
+                $notif = $this->createNotification($campaign, (int) $delivery->user_id);
 
                 $delivery->update([
                     'notification_id' => $notif->id,
@@ -203,15 +186,12 @@ class CampaignService
             } catch (\Throwable $e) {
                 $delivery->update([
                     'attempts' => $delivery->attempts + 1,
-                    'error_message' => substr($e->getMessage(), 0, 500),
+                    'error_message' => mb_substr($e->getMessage(), 0, 500),
                 ]);
             }
         }
 
-        $campaign->update([
-            'sent_count' => NotificationDelivery::query()->where('campaign_id', $campaign->id)->whereIn('status', ['sent', 'delivered', 'read'])->count(),
-            'failed_count' => NotificationDelivery::query()->where('campaign_id', $campaign->id)->where('status', 'failed')->count(),
-        ]);
+        $campaign->refreshDeliveryCounts();
 
         $this->audit->log(
             action: 'notifications.campaign.retry',
@@ -222,5 +202,23 @@ class CampaignService
         );
 
         return $recovered;
+    }
+
+    private function createNotification(NotificationCampaign $campaign, int $userId): AppNotification
+    {
+        return AppNotification::query()->create([
+            'user_id' => $userId,
+            'title' => $campaign->title_ar,
+            'body' => $campaign->body_ar,
+            'is_read' => false,
+            'channel' => $campaign->template?->channel ?? 'both',
+            'category' => 'campaign',
+            'data_json' => [
+                'campaign_id' => $campaign->id,
+                'title_en' => $campaign->title_en,
+                'body_en' => $campaign->body_en,
+            ],
+            'created_at' => now(),
+        ]);
     }
 }

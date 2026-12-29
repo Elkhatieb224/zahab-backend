@@ -40,6 +40,44 @@
         'system' => 'النظام',
     ];
 
+    $attemptLabels = [
+        'searching' => ['label' => 'جارٍ البحث', 'class' => 'chip-waiting'],
+        'accepted' => ['label' => 'تم قبول عرض', 'class' => 'chip-done'],
+        'expired' => ['label' => 'انتهت المدة', 'class' => 'chip-cancel'],
+        'cancelled' => ['label' => 'توقف البحث', 'class' => 'chip-cancel'],
+    ];
+
+    $endReasonLabels = [
+        'no_drivers' => 'لا يوجد سائقون متاحون',
+        'no_offers' => 'لم يتقدم أي سائق بعرض',
+        'offers_expired' => 'انتهت المهلة قبل اختيار عرض',
+        'offer_window_expired' => 'انتهت مهلة العروض',
+        'customer_cancel' => 'إلغاء من العميل',
+        'customer_cancelled' => 'ألغاه العميل',
+        'captain_cancelled' => 'اعتذر السائق',
+        'admin_cancelled' => 'ألغته الإدارة',
+        'admin_assigned' => 'إسناد من الإدارة',
+        'admin_forced_status' => 'تغيير الحالة من الإدارة',
+        'offer_accepted' => 'قبل العميل عرضًا',
+        'other_offer_accepted' => 'قُبل عرض آخر',
+        'order_cancelled' => 'أُلغي الطلب',
+        'captain_busy' => 'انشغل السائق بطلب آخر',
+        'captain_withdrew' => 'سحبه السائق',
+        'admin_voided' => 'أبطلته الإدارة',
+        'current_trip_delayed' => 'طلب السائق الحالي سيتأخر',
+        'too_far' => 'المسافة بعيدة',
+        'vehicle_problem' => 'عطل في المركبة',
+        'personal_reason' => 'ظرف طارئ',
+        'other' => 'سبب آخر',
+    ];
+
+    $offerStatusLabels = [
+        'pending' => 'بانتظار العميل', 'accepted' => 'مقبول', 'rejected' => 'مرفوض',
+        'withdrawn' => 'مسحوب', 'expired' => 'منتهٍ', 'voided' => 'ملغى',
+    ];
+
+    $tripPointLabels = ['start' => 'البداية', 'end' => 'النهاية', 'handover' => 'نقل لسائق آخر'];
+
     $status = OrderStatus::tryFrom($order->status);
     $statusLabel = $status?->labelAr() ?? ($orderStatusLabels[$order->status]['label'] ?? $order->status);
     $statusChip = $status?->chipClass() ?? ($orderStatusLabels[$order->status]['class'] ?? 'chip-waiting');
@@ -153,4 +191,75 @@
         </div>
     </div>
 </div>
+
+@if ($order->status === 'cancelled')
+    <div class="panel">
+        <h2 class="panel__title" style="margin-bottom:12px;">تفاصيل الإلغاء</h2>
+        <div style="font-size:13.5px;line-height:28px;">
+            <div><strong>الجهة:</strong> {{ $actorLabels[$order->cancelled_by_actor] ?? ($order->cancelled_by_actor ?? '—') }}
+                @if ($order->cancelled_by_actor === 'captain') ({{ $driver?->full_name ?? '#'.$order->cancelled_by_user_id }}) @endif
+            </div>
+            <div><strong>السبب:</strong> {{ $endReasonLabels[$order->cancel_reason] ?? ($order->cancel_reason ?? '—') }}</div>
+            @if ($order->cancel_note)
+                <div><strong>التوضيح:</strong> {{ $order->cancel_note }}</div>
+            @endif
+            <div><strong>الوقت:</strong> {{ $order->cancelled_at?->format('Y-m-d H:i:s') ?? '—' }}</div>
+        </div>
+    </div>
+@endif
+
+<div class="panel">
+    <h2 class="panel__title" style="margin-bottom:12px;">محاولات البحث عن سائق</h2>
+    @forelse ($order->searchAttempts as $attempt)
+        <div style="font-size:13.5px;line-height:28px;margin-top:10px;">
+            <strong>المحاولة {{ $attempt->attempt_no }}</strong>
+            <span class="chip {{ $attemptLabels[$attempt->status]['class'] ?? 'chip-waiting' }}">{{ $attemptLabels[$attempt->status]['label'] ?? $attempt->status }}</span>
+            @if ($attempt->end_reason) · {{ $endReasonLabels[$attempt->end_reason] ?? $attempt->end_reason }} @endif
+            · النطاق {{ $attempt->current_radius_km }} من {{ $attempt->max_radius_km }} كم · المرحلة {{ $attempt->stage }}
+            · {{ $attempt->started_at?->format('Y-m-d H:i:s') }} ← {{ $attempt->ended_at?->format('H:i:s') ?? 'مستمرة' }}
+        </div>
+        @php $attemptOffers = $order->offers->where('search_attempt_id', $attempt->id)->keyBy('captain_user_id'); @endphp
+        <div class="table-wrap">
+            <table class="zh-table">
+                <thead><tr><th>السائق</th><th>المرحلة</th><th>المسافة</th><th>وصله عن طريق</th><th>العرض</th><th>الوقت</th></tr></thead>
+                <tbody>
+                @forelse ($attempt->recipients as $recipient)
+                    @php $offer = $attemptOffers->get($recipient->captain_user_id); @endphp
+                    <tr>
+                        <td>{{ $recipient->captainProfile?->full_name ?? '#'.$recipient->captain_user_id }}</td>
+                        <td>{{ $recipient->stage }}</td>
+                        <td>{{ number_format((float) $recipient->distance_km, 1) }} كم</td>
+                        <td>{{ $recipient->channel === 'push' ? 'إشعار' : 'قائمة الطلبات' }}</td>
+                        <td>
+                            @if ($offer)
+                                {{ number_format((float) $offer->price_sar, 2) }} ر.س · {{ $offerStatusLabels[$offer->status] ?? $offer->status }}
+                                @if ($offer->closed_reason) ({{ $endReasonLabels[$offer->closed_reason] ?? $offer->closed_reason }}) @endif
+                            @else
+                                —
+                            @endif
+                        </td>
+                        <td>{{ $recipient->created_at?->format('H:i:s') }}</td>
+                    </tr>
+                @empty
+                    <tr><td colspan="6" class="empty-state">لم يصل الطلب إلى أي سائق في هذه المحاولة</td></tr>
+                @endforelse
+                </tbody>
+            </table>
+        </div>
+    @empty
+        <div class="empty-state" style="padding:24px 12px;">لا توجد محاولات بحث مسجلة لهذا الطلب.</div>
+    @endforelse
+</div>
+
+@if ($order->tripPoints->isNotEmpty())
+    <div class="panel">
+        <h2 class="panel__title" style="margin-bottom:12px;">نقاط الرحلة المحفوظة</h2>
+        @foreach ($order->tripPoints as $point)
+            <div style="font-size:13.5px;line-height:28px;">
+                <strong>{{ $tripPointLabels[$point->kind] ?? $point->kind }}:</strong>
+                <span dir="ltr">{{ $point->lat }}, {{ $point->lng }}</span> · {{ $point->recorded_at?->format('Y-m-d H:i:s') }}
+            </div>
+        @endforeach
+    </div>
+@endif
 @endsection

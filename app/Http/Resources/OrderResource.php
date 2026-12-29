@@ -5,12 +5,16 @@ namespace App\Http\Resources;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
-/** @mixin \App\Models\Order */
+/**
+ * The full order, for the admin API. Customers and captains get the narrower resources.
+ *
+ * @mixin \App\Models\Order
+ */
 class OrderResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
-        $assignment = $this->relationLoaded('assignment') ? $this->assignment : null;
+        $assignment = $this->relationLoaded('assignment') ? $this->currentAssignment() : null;
         $profile = $assignment?->relationLoaded('captainProfile')
             ? $assignment->captainProfile
             : $assignment?->captainProfile;
@@ -52,6 +56,7 @@ class OrderResource extends JsonResource
                     ? $customerProfile->user?->phone
                     : null,
             ] : null,
+            'assignment_status' => $assignment?->status,
             'captain' => $assignment ? [
                 'name' => $profile?->full_name,
                 'rating' => $profile?->rating_avg !== null ? (float) $profile->rating_avg : null,

@@ -126,7 +126,7 @@
                 ];
             @endphp
             @forelse ($captains as $cap)
-                @php $pres = $presenceLabels[$cap->presence] ?? ['label' => $cap->presence ?: 'غير متصل', 'class' => 'chip-waiting']; @endphp
+                @php $pres = $presenceLabels[$cap->is_on_trip ? 'on_trip' : $cap->presence] ?? ['label' => $cap->presence ?: 'غير متصل', 'class' => 'chip-waiting']; @endphp
                 <tr>
                     <td>{{ $cap->user_id }}</td>
                     <td><strong>{{ $cap->full_name }}</strong></td>

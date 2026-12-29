@@ -2,19 +2,18 @@
 
 namespace App\Console\Commands;
 
-use App\Services\Offers\OfferService;
+use App\Services\Dispatch\OrderDispatchService;
 use Illuminate\Console\Command;
 
 class ExpireOfferWindowsCommand extends Command
 {
     protected $signature = 'zahab:expire-offers';
 
-    protected $description = 'Cancel waiting orders whose offer window has expired';
+    protected $description = 'Run search stages that are due and end searches whose time is over';
 
-    public function handle(OfferService $offers): int
+    public function handle(OrderDispatchService $dispatch): int
     {
-        $count = $offers->expireStaleWaitingOrders();
-        $this->info("Expired {$count} order(s).");
+        $this->info("Expired {$dispatch->processDue()} order(s).");
 
         return self::SUCCESS;
     }

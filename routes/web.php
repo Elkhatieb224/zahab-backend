@@ -193,7 +193,7 @@ Route::prefix('admin')->name('admin.')->middleware('admin.locale')->group(functi
             ->middleware('admin.permission:orders.reconcile')
             ->name('orders.receipts.store');
         Route::post('orders/{order}/locations', [OrderController::class, 'recordLocation'])
-            ->middleware('admin.permission:orders.read')
+            ->middleware('admin.permission:orders.reassign')
             ->name('orders.locations.store');
 
         // 6. Central Financial Management, Ledger, Settlements, Payouts, Refunds, Expenses

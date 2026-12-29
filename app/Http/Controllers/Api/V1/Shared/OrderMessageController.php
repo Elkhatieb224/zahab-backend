@@ -66,7 +66,7 @@ class OrderMessageController extends Controller
             return (int) $order->customer_user_id === (int) $user->id;
         }
         if ($user->actor_type === 'captain') {
-            return (int) $order->assignment?->captain_user_id === (int) $user->id;
+            return $order->isHeldBy((int) $user->id);
         }
 
         return false;

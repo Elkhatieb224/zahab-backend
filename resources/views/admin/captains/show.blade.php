@@ -96,7 +96,7 @@
             </span>
             <span class="chip {{ $captain->kyc_status === 'approved' ? 'chip-done' : 'chip-waiting' }}">{{ $kycLabels[$captain->kyc_status] ?? $captain->kyc_status }}</span>
         </div>
-        <div class="kpi-card__hint">المنطقة: {{ $captain->serviceArea?->name_ar ?? 'غير محددة' }} · التواجد: {{ $presenceLabels[$captain->presence] ?? ($captain->presence ?: 'غير متصل') }}</div>
+        <div class="kpi-card__hint">المنطقة: {{ $captain->serviceArea?->name_ar ?? 'غير محددة' }} · التواجد: {{ $presenceLabels[$captain->assignments->contains('status', 'active') ? 'on_trip' : $captain->presence] ?? ($captain->presence ?: 'غير متصل') }}</div>
     </div>
 
     <div class="kpi-card">

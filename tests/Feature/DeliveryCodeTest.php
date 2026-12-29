@@ -18,6 +18,11 @@ class DeliveryCodeTest extends TestCase
 {
     use RefreshDatabase;
 
+    private const PLACES = [
+        'pickup_address' => 'الملقا', 'pickup_lat' => 24.71, 'pickup_lng' => 46.67,
+        'delivery_address' => 'العليا', 'delivery_lat' => 24.75, 'delivery_lng' => 46.70,
+    ];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -50,6 +55,24 @@ class DeliveryCodeTest extends TestCase
         $this->assertNotNull($order->delivery_code_verified_at);
         $this->assertSame('verified', $order->delivery_verification_result);
         $this->assertNotNull($order->delivery_code_used_at);
+    }
+
+    public function test_five_wrong_codes_lock_the_delivery(): void
+    {
+        [$customer, $captain, $orderId] = $this->tripReadyForDelivery();
+        Sanctum::actingAs($customer);
+        $code = $this->getJson("/api/v1/customer/orders/{$orderId}/delivery-code")->json('data.delivery_code');
+        $wrong = $code === '0000' ? '1111' : '0000';
+
+        Sanctum::actingAs($captain);
+        foreach (range(1, 5) as $attempt) {
+            $this->postJson("/api/v1/captain/orders/{$orderId}/delivered", ['delivery_code' => $wrong])
+                ->assertStatus(422)->assertJsonPath('error.code', 'delivery_code_invalid');
+            $this->assertSame($attempt, Order::query()->where('public_id', $orderId)->value('delivery_code_attempts'));
+        }
+
+        $this->postJson("/api/v1/captain/orders/{$orderId}/delivered", ['delivery_code' => $code])->assertStatus(422);
+        $this->assertSame('onTheWay', Order::query()->where('public_id', $orderId)->value('status'));
     }
 
     public function test_used_code_cannot_deliver_twice(): void
@@ -115,8 +138,7 @@ class DeliveryCodeTest extends TestCase
         $orderId = $this->postJson('/api/v1/customer/orders', [
             'service_type' => ServiceType::CarPeople->value,
             'title' => 'مشوار',
-            'pickup_address' => 'أ',
-            'delivery_address' => 'ب',
+            ...self::PLACES,
         ])->assertCreated()->json('data.id');
 
         Sanctum::actingAs($captain);
@@ -202,8 +224,7 @@ class DeliveryCodeTest extends TestCase
         $orderId = $this->postJson('/api/v1/customer/orders', [
             'service_type' => ServiceType::CarPeople->value,
             'title' => 'مشوار تحقق',
-            'pickup_address' => 'الرياض',
-            'delivery_address' => 'المطار',
+            ...self::PLACES,
         ])->assertCreated()->json('data.id');
 
         $this->acceptTrip($customer, $captain, $orderId);
@@ -261,6 +282,7 @@ class DeliveryCodeTest extends TestCase
             'vehicle_class' => 'car',
             'kyc_status' => 'approved',
             'presence' => 'online',
+            'last_lat' => 24.72, 'last_lng' => 46.67, 'last_location_at' => now(),
             'approved_at' => now(),
         ]);
 

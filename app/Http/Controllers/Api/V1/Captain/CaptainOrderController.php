@@ -2,44 +2,80 @@
 
 namespace App\Http\Controllers\Api\V1\Captain;
 
-use App\Domain\Orders\OrderStatus;
-use App\Domain\Orders\ServiceType;
 use App\Http\Controllers\Api\V1\Concerns\ApiResponses;
 use App\Http\Controllers\Controller;
+use App\Http\Resources\CaptainOrderResource;
 use App\Http\Resources\OfferResource;
-use App\Http\Resources\OrderResource;
+use App\Http\Resources\OpenOrderResource;
+use App\Models\Captain;
 use App\Models\Offer;
 use App\Models\Order;
 use App\Models\User;
+use App\Services\Dispatch\CaptainAvailability;
+use App\Services\Dispatch\CaptainLocations;
+use App\Services\Dispatch\DispatchSettings;
+use App\Services\Dispatch\OrderDispatchService;
 use App\Services\Offers\OfferService;
+use App\Services\Orders\OrderService;
+use App\Support\Geo;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Validation\Rule;
+use InvalidArgumentException;
 
 class CaptainOrderController extends Controller
 {
     use ApiResponses;
 
-    public function demand(Request $request, OfferService $offers): JsonResponse
+    /** Reasons a captain can give for dropping the next order. */
+    private const CANCEL_REASONS = [
+        'current_trip_delayed' => 'طلبي الحالي سيتأخر',
+        'too_far' => 'المسافة بعيدة',
+        'vehicle_problem' => 'عطل في المركبة',
+        'personal_reason' => 'ظرف طارئ',
+        'other' => 'سبب آخر',
+    ];
+
+    /**
+     * Everything the app needs when it opens or reconnects. The app shows this, never its own guess.
+     */
+    public function state(Request $request, CaptainAvailability $availability, DispatchSettings $settings): JsonResponse
     {
         $captain = $this->approvedCaptain($request);
         if ($captain instanceof JsonResponse) {
             return $captain;
         }
 
-        $offers->expireStaleWaitingOrders();
+        return $this->ok([
+            ...$availability->state($captain),
+            'current_order' => $this->heldOrder($captain, 'active'),
+            'queued_order' => $this->heldOrder($captain, 'queued'),
+            'tracking' => $settings->trackingPolicy(),
+            'cancel_reasons' => self::CANCEL_REASONS,
+        ]);
+    }
 
-        $serviceTypes = $this->serviceTypesFor($captain->vehicle_class);
+    public function demand(Request $request, OrderDispatchService $dispatch, CaptainAvailability $availability): JsonResponse
+    {
+        $captain = $this->approvedCaptain($request);
+        if ($captain instanceof JsonResponse) {
+            return $captain;
+        }
 
-        $orders = Order::query()
-            ->with(['customerProfile'])
-            ->where('status', OrderStatus::WaitingOffers->value)
-            ->whereIn('service_type', $serviceTypes)
-            ->latest('id')
-            ->paginate($this->perPage($request));
+        $orders = $dispatch->ordersFor($captain);
+        $perPage = $this->perPage($request);
+        $page = max(1, $request->integer('page', 1));
+        $shown = $orders->forPage($page, $perPage)->values();
+        $dispatch->markListed($captain, $shown);
 
-        return $this->paginated(
-            $orders->through(fn (Order $o) => (new OrderResource($o))->resolve())
-        );
+        $response = $this->paginated(new LengthAwarePaginator(
+            $shown->map(fn (Order $o) => (new OpenOrderResource($o))->resolve())->all(), $orders->count(), $perPage, $page,
+        ));
+        $body = $response->getData(true);
+        $body['meta']['availability'] = $availability->state($captain);
+
+        return $response->setData($body);
     }
 
     public function index(Request $request): JsonResponse
@@ -51,8 +87,12 @@ class CaptainOrderController extends Controller
 
         $tab = $request->string('tab', 'active')->toString();
         $query = Order::query()
-            ->with(['assignment.captainProfile', 'latestLocation', 'customerProfile'])
-            ->whereHas('assignment', fn ($q) => $q->where('captain_user_id', $captain->user_id))
+            ->with(CaptainOrderResource::RELATIONS)
+            ->whereHas('assignment', fn ($q) => $q
+                ->where('captain_user_id', $captain->user_id)
+                ->where(fn ($open) => $open
+                    ->whereIn('assignments.status', ['active', 'queued'])
+                    ->orWhereIn('orders.status', ['delivered', 'cancelled'])))
             ->latest('id');
 
         $query->when($tab === 'completed', fn ($q) => $q->where('status', 'delivered'))
@@ -62,7 +102,7 @@ class CaptainOrderController extends Controller
 
         return $this->paginated(
             $query->paginate($this->perPage($request))
-                ->through(fn (Order $o) => (new OrderResource($o))->resolve())
+                ->through(fn (Order $o) => (new CaptainOrderResource($o))->resolve())
         );
     }
 
@@ -73,17 +113,10 @@ class CaptainOrderController extends Controller
             return $captain;
         }
 
-        $order = Order::query()
-            ->with(['assignment.captainProfile', 'latestLocation', 'customerProfile.user', 'offers', 'invoice'])
-            ->whereHas('assignment', fn ($q) => $q->where('captain_user_id', $captain->user_id)->where('status', 'active'))
-            ->whereIn('status', ['offerSelected', 'pickedUp', 'onTheWay'])
-            ->latest('id')
-            ->first();
-
-        return $this->ok($order ? new OrderResource($order) : null);
+        return $this->ok($this->heldOrder($captain, 'active'));
     }
 
-    public function show(Request $request, Order $order): JsonResponse
+    public function show(Request $request, Order $order, OrderDispatchService $dispatch): JsonResponse
     {
         /** @var User $user */
         $user = $request->user();
@@ -92,18 +125,23 @@ class CaptainOrderController extends Controller
             return $this->error('forbidden', 'Captain required', 403);
         }
 
-        $order->load(['assignment.captainProfile', 'latestLocation', 'customerProfile.user', 'offers', 'invoice']);
-
-        $assigned = $order->assignment && (int) $order->assignment->captain_user_id === (int) $user->id;
-        $openForBid = $order->status === OrderStatus::WaitingOffers->value
-            && $captain->isApproved()
-            && in_array($order->service_type, $this->serviceTypesFor($captain->vehicle_class), true);
-
-        if (! $assigned && ! $openForBid) {
-            return $this->error('forbidden', 'Not allowed', 403);
+        if ($order->isHeldBy((int) $user->id)) {
+            return $this->ok(new CaptainOrderResource($order->load(CaptainOrderResource::RELATIONS)));
         }
 
-        return $this->ok(new OrderResource($order));
+        $dispatch->settle($order);
+        $order->refresh();
+        if (! $dispatch->mayView($order, $captain)) {
+            return $this->error('order_unavailable', 'هذا الطلب لم يعد متاحًا', 403);
+        }
+
+        $attempt = $order->latestSearchAttempt;
+        $order->setAttribute('bid_expires_at', $attempt?->expires_at);
+        if ($attempt?->hasCenter() && Geo::isValid($captain->last_lat, $captain->last_lng)) {
+            $order->setAttribute('bid_distance_km', round(Geo::distanceKm($captain->last_lat, $captain->last_lng, $attempt->center_lat, $attempt->center_lng), 2));
+        }
+
+        return $this->ok(new OpenOrderResource($order));
     }
 
     public function myOffers(Request $request): JsonResponse
@@ -142,7 +180,6 @@ class CaptainOrderController extends Controller
         $data = $request->validate([
             'price_sar' => ['required', 'numeric', 'min:1'],
             'eta_minutes' => ['required', 'integer', 'min:1'],
-            'distance_km' => ['nullable', 'numeric', 'min:0'],
         ]);
 
         try {
@@ -151,9 +188,8 @@ class CaptainOrderController extends Controller
                 $captain,
                 (float) $data['price_sar'],
                 (int) $data['eta_minutes'],
-                isset($data['distance_km']) ? (float) $data['distance_km'] : null,
             );
-        } catch (\Throwable $e) {
+        } catch (InvalidArgumentException $e) {
             if (str_contains($e->getMessage(), 'not approved')) {
                 return $this->error('kyc_required', $e->getMessage(), 403);
             }
@@ -172,14 +208,14 @@ class CaptainOrderController extends Controller
 
         try {
             $offer = $offers->withdraw($offer);
-        } catch (\Throwable $e) {
+        } catch (InvalidArgumentException $e) {
             return $this->error('invalid_state', $e->getMessage(), 422);
         }
 
         return $this->ok(new OfferResource($offer));
     }
 
-    public function presence(Request $request): JsonResponse
+    public function presence(Request $request, CaptainLocations $locations, CaptainAvailability $availability): JsonResponse
     {
         $captain = $this->approvedCaptain($request);
         if ($captain instanceof JsonResponse) {
@@ -188,30 +224,50 @@ class CaptainOrderController extends Controller
 
         $data = $request->validate([
             'presence' => ['required', 'in:online,offline'],
-            'lat' => ['nullable', 'numeric', 'between:-90,90'],
-            'lng' => ['nullable', 'numeric', 'between:-180,180'],
+            'lat' => ['nullable', 'required_with:lng', 'numeric', 'between:-90,90'],
+            'lng' => ['nullable', 'required_with:lat', 'numeric', 'between:-180,180'],
         ]);
 
         $captain->update(['presence' => $data['presence']]);
+        if (isset($data['lat'], $data['lng']) && Geo::isValid($data['lat'], $data['lng'])) {
+            $locations->update((int) $captain->user_id, (float) $data['lat'], (float) $data['lng']);
+        }
 
-        return $this->ok(['presence' => $captain->presence]);
+        return $this->ok($availability->state($captain->refresh()));
     }
 
-    /**
-     * @return list<string>
-     */
-    private function serviceTypesFor(string $vehicleClass): array
+    public function cancelQueued(Request $request, Order $order, OrderService $orders): JsonResponse
     {
-        return array_map(
-            fn (ServiceType $t) => $t->value,
-            array_values(array_filter(
-                ServiceType::orderable(),
-                fn (ServiceType $t) => $t->vehicleClass() === $vehicleClass
-            ))
-        );
+        $data = $request->validate([
+            'reason' => ['required', Rule::in(array_keys(self::CANCEL_REASONS))],
+            'note' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        try {
+            $orders->cancelQueued($order, (int) $request->user()->id, $data['reason'], $data['note'] ?? null);
+        } catch (InvalidArgumentException $e) {
+            $isForeign = $e->getMessage() === 'Not your assignment';
+
+            return $this->error($isForeign ? 'forbidden' : 'cancel_unavailable', $e->getMessage(), $isForeign ? 403 : 422);
+        }
+
+        return $this->ok(['cancelled' => true]);
     }
 
-    private function approvedCaptain(Request $request): \App\Models\Captain|JsonResponse
+    private function heldOrder(Captain $captain, string $assignmentStatus): ?CaptainOrderResource
+    {
+        $order = Order::query()
+            ->with(CaptainOrderResource::RELATIONS)
+            ->whereHas('assignment', fn ($q) => $q
+                ->where('captain_user_id', $captain->user_id)
+                ->where('status', $assignmentStatus))
+            ->latest('id')
+            ->first();
+
+        return $order ? new CaptainOrderResource($order) : null;
+    }
+
+    private function approvedCaptain(Request $request): Captain|JsonResponse
     {
         /** @var User $user */
         $user = $request->user();

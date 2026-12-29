@@ -16,6 +16,11 @@ class FulfillmentFlowTest extends TestCase
 {
     use RefreshDatabase;
 
+    private const PLACES = [
+        'pickup_address' => 'الملقا', 'pickup_lat' => 24.71, 'pickup_lng' => 46.67,
+        'delivery_address' => 'العليا', 'delivery_lat' => 24.75, 'delivery_lng' => 46.70,
+    ];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -45,6 +50,7 @@ class FulfillmentFlowTest extends TestCase
             'vehicle_class' => 'bike',
             'kyc_status' => 'approved',
             'presence' => 'online',
+            'last_lat' => 24.72, 'last_lng' => 46.67, 'last_location_at' => now(),
             'approved_at' => now(),
         ]);
 
@@ -52,6 +58,7 @@ class FulfillmentFlowTest extends TestCase
         $orderPublicId = $this->postJson('/api/v1/customer/orders', [
             'service_type' => ServiceType::StoreOrder->value,
             'title' => 'طلب محل',
+            ...self::PLACES,
             'payload' => ['notes' => 'حليب'],
         ])->assertCreated()->json('data.id');
 

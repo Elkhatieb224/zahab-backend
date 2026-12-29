@@ -15,9 +15,12 @@ class CaptainInvoiceController extends Controller
 
     public function store(Request $request, Order $order, InvoiceService $invoices): JsonResponse
     {
-        $assignment = $order->assignment;
-        if (! $assignment || $assignment->captain_user_id !== $request->user()->id) {
+        if (! $order->isHeldBy((int) $request->user()->id)) {
             return $this->error('forbidden', 'Not your assignment', 403);
+        }
+
+        if ($order->assignment->status === 'queued') {
+            return $this->error('order_queued', 'هذا الطلب قادم، أكمل طلبك الحالي أولًا', 422);
         }
 
         $data = $request->validate([

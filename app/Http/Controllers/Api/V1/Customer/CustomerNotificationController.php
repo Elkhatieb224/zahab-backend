@@ -17,6 +17,7 @@ class CustomerNotificationController extends Controller
     {
         $rows = AppNotification::query()
             ->where('user_id', $request->user()->id)
+            ->where('channel', '!=', 'push')
             ->latest('id')
             ->paginate($this->perPage($request));
 

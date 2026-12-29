@@ -11,6 +11,7 @@ class NotificationDelivery extends Model
         'campaign_id',
         'user_id',
         'notification_id',
+        'device_token_id',
         'dedup_key',
         'channel',
         'status',
@@ -36,6 +37,11 @@ class NotificationDelivery extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function deviceToken(): BelongsTo
+    {
+        return $this->belongsTo(DeviceToken::class);
     }
 
     public function notification(): BelongsTo
