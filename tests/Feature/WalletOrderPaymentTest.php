@@ -25,7 +25,9 @@ class WalletOrderPaymentTest extends TestCase
             ->assertJsonPath('data.status', 'captured')
             ->assertJsonPath('data.method', 'wallet');
 
-        $this->assertSame('60.50', number_format((float) WalletAccount::query()->where('customer_user_id', $customer->id)->value('balance_sar'), 2, '.', ''));
+        $this->assertSame('47.75', number_format((float) WalletAccount::query()->where('customer_user_id', $customer->id)->value('balance_sar'), 2, '.', ''));
+        $this->assertSame('12.75', number_format((float) $order->fresh()->tax_sar, 2, '.', ''));
+        $this->assertSame('97.75', number_format((float) $order->fresh()->total_paid_sar, 2, '.', ''));
         $this->assertSame('captured', $order->fresh()->payment_status);
 
         $this->postJson("/api/v1/customer/orders/{$order->public_id}/payments", [
@@ -33,7 +35,7 @@ class WalletOrderPaymentTest extends TestCase
         ])->assertCreated()
             ->assertJsonPath('data.status', 'captured');
 
-        $this->assertSame('60.50', number_format((float) WalletAccount::query()->where('customer_user_id', $customer->id)->value('balance_sar'), 2, '.', ''));
+        $this->assertSame('47.75', number_format((float) WalletAccount::query()->where('customer_user_id', $customer->id)->value('balance_sar'), 2, '.', ''));
     }
 
     public function test_wallet_payment_rejects_insufficient_balance(): void

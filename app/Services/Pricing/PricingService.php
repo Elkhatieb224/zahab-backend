@@ -168,16 +168,52 @@ class PricingService
 
     public function tripDistanceKm(Order $order): ?float
     {
-        if (! Geo::isValid($order->pickup_lat, $order->pickup_lng) || ! Geo::isValid($order->delivery_lat, $order->delivery_lng)) {
+        $points = $this->routePoints($order);
+        if (count($points) < 2) {
             return null;
         }
 
-        return round(Geo::distanceKm(
-            (float) $order->pickup_lat,
-            (float) $order->pickup_lng,
-            (float) $order->delivery_lat,
-            (float) $order->delivery_lng,
-        ), 2);
+        $km = 0.0;
+        for ($i = 1; $i < count($points); $i++) {
+            $km += Geo::distanceKm(
+                $points[$i - 1][0],
+                $points[$i - 1][1],
+                $points[$i][0],
+                $points[$i][1],
+            );
+        }
+
+        return round($km, 2);
+    }
+
+    /**
+     * Store orders travel through each chosen place, then to the customer.
+     * Other orders stay a single pickup-to-delivery leg.
+     *
+     * @return list<array{0: float, 1: float}>
+     */
+    public function routePoints(Order $order): array
+    {
+        $points = [];
+        $places = is_array($order->payload) ? ($order->payload['places'] ?? null) : null;
+        if ($order->service_type === 'storeOrder' && is_array($places)) {
+            foreach ($places as $place) {
+                if (! is_array($place) || ! Geo::isValid($place['lat'] ?? null, $place['lng'] ?? null)) {
+                    continue;
+                }
+                $points[] = [(float) $place['lat'], (float) $place['lng']];
+            }
+        }
+
+        if ($points === [] && Geo::isValid($order->pickup_lat, $order->pickup_lng)) {
+            $points[] = [(float) $order->pickup_lat, (float) $order->pickup_lng];
+        }
+
+        if (Geo::isValid($order->delivery_lat, $order->delivery_lng)) {
+            $points[] = [(float) $order->delivery_lat, (float) $order->delivery_lng];
+        }
+
+        return $points;
     }
 
     /**

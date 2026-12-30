@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\AdminUser;
 use App\Models\Captain;
 use App\Models\Order;
+use App\Models\PricingRule;
 use App\Services\Pricing\PricingService;
 use App\Support\Geo;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -21,6 +22,7 @@ class CaptainSuggestedPriceTest extends TestCase
         parent::setUp();
         $this->seed();
         Captain::query()->update(['presence' => 'offline']);
+        PricingRule::query()->update(['is_active' => false]);
     }
 
     public function test_an_open_order_suggests_the_frozen_policy_price_for_the_trip(): void
@@ -107,5 +109,63 @@ class CaptainSuggestedPriceTest extends TestCase
         $this->as($captain)->getJson("/api/v1/captain/orders/{$order->public_id}")
             ->assertOk()
             ->assertJsonPath('data.commission_value', '0.00');
+    }
+
+    public function test_store_order_price_follows_the_route_and_ignores_extra_place_fees(): void
+    {
+        $admin = AdminUser::query()->where('email', 'admin@zahab.local')->firstOrFail();
+        $pricing = app(PricingService::class);
+        $rule = $pricing->createRule([
+            'name_ar' => 'تسعير التوصيل',
+            'price_per_km_sar' => 2.00,
+            'min_delivery_fee_sar' => 15.00,
+            'service_fee_sar' => 2.00,
+            'platform_commission_type' => 'percent',
+            'platform_commission_value' => 10.00,
+            'special_order_fee_sar' => 0,
+            'effective_from' => now()->subDay(),
+            'is_active' => true,
+        ], $admin->id);
+
+        $customer = $this->customer();
+        $captain = $this->captain(1);
+        $places = [
+            ['category' => 'supermarket', 'address' => 'السوبر', 'lat' => 24.7100000, 'lng' => 46.6700000],
+            ['category' => 'pharmacy', 'address' => 'الصيدلية', 'lat' => 24.7100000, 'lng' => 46.7200000],
+        ];
+        $id = $this->as($customer)->postJson('/api/v1/customer/orders', [
+            'service_type' => 'storeOrder',
+            'delivery_address' => 'العليا',
+            'delivery_lat' => 24.75,
+            'delivery_lng' => 46.70,
+            'payload' => [
+                'categories' => ['supermarket', 'pharmacy'],
+                'notes' => ['supermarket' => 'حليب', 'pharmacy' => 'دواء'],
+                'places' => $places,
+            ],
+        ])->assertCreated()->json('data.id');
+
+        $order = Order::query()->where('public_id', $id)->firstOrFail();
+        $tripKm = $pricing->tripDistanceKm($order);
+        $directKm = round(\App\Support\Geo::distanceKm(24.7100000, 46.6700000, 24.75, 46.70), 2);
+        $expected = $pricing->estimateDeliveryFee($rule, $tripKm ?? 0);
+
+        $this->assertNotNull($tripKm);
+        $legKm = round(
+            \App\Support\Geo::distanceKm(24.7100000, 46.6700000, 24.7100000, 46.7200000)
+            + \App\Support\Geo::distanceKm(24.7100000, 46.7200000, 24.75, 46.70),
+            2,
+        );
+        $this->assertSame($legKm, $tripKm);
+        $this->assertGreaterThan($directKm, $tripKm);
+        $this->assertEqualsWithDelta(24.71, (float) $order->pickup_lat, 0.0001);
+
+        $shown = $this->as($captain)->getJson("/api/v1/captain/orders/{$id}")->assertOk()->json('data');
+        $this->assertSame(number_format($expected, 2, '.', ''), $shown['suggested_price_sar']);
+        $this->assertEqualsWithDelta($tripKm, (float) $shown['trip_distance_km'], 0.01);
+        $this->assertSame('السوبر', $shown['payload']['places'][0]['address']);
+        $this->assertSame('5.00', $shown['extra_places_fee_sar']);
+        $this->assertSame('5.00', number_format((float) $order->fresh()->extra_places_fee_sar, 2, '.', ''));
+        $this->assertNotSame(number_format($expected + 5, 2, '.', ''), $shown['suggested_price_sar']);
     }
 }

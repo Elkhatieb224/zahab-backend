@@ -12,6 +12,7 @@ class DriverDeduction extends Model
         'reference_code',
         'idempotency_key',
         'captain_user_id',
+        'order_id',
         'driver_type_snapshot',
         'category',
         'calc_type',
@@ -54,6 +55,11 @@ class DriverDeduction extends Model
     public function captain(): BelongsTo
     {
         return $this->belongsTo(Captain::class, 'captain_user_id', 'user_id');
+    }
+
+    public function order(): BelongsTo
+    {
+        return $this->belongsTo(Order::class);
     }
 
     public function creator(): BelongsTo

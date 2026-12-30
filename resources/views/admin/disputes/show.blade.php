@@ -76,7 +76,7 @@
     $orderService = $order ? ServiceType::tryFrom($order->service_type) : null;
     $orderServiceAr = $orderService?->labelAr() ?? ($serviceLabels[$order?->service_type ?? ''] ?? ($order?->service_type ?? '—'));
     $autoCalculatedTotal = $order
-        ? round((float) $order->purchases_amount_sar + (float) $order->delivery_fee_sar + (float) $order->tax_sar - (float) $order->discount_sar, 2)
+        ? round((float) $order->purchases_amount_sar + (float) $order->delivery_fee_sar + (float) ($order->extra_places_fee_sar ?? 0) + (float) $order->tax_sar - (float) $order->discount_sar, 2)
         : 0.00;
     $actualReceiptAmount = $order
         ? max(0, round((float) $order->purchases_amount_sar - (float) $order->reconciliation_diff_sar, 2))

@@ -91,6 +91,7 @@ class DriverFinancialSeparationTest extends TestCase
 
     public function test_scenario_11_and_12_independent_driver_earns_per_order_while_company_driver_never_does(): void
     {
+        PricingRule::query()->update(['is_active' => false]);
         PricingRule::query()->create([
             'name_ar' => 'قاعدة افتراضية',
             'price_per_km_sar' => 2.00,

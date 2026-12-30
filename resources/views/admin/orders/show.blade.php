@@ -68,6 +68,7 @@
         'too_far' => 'المسافة بعيدة',
         'vehicle_problem' => 'عطل في المركبة',
         'personal_reason' => 'ظرف طارئ',
+        'customer_unreachable' => 'تعذر التواصل مع العميل',
         'other' => 'سبب آخر',
     ];
 
@@ -114,6 +115,12 @@
                 <span>رسوم التوصيل</span>
                 <span class="money">{{ number_format($deliveryFee, 2) }} ر.س</span>
             </div>
+            @if ((float) ($order->extra_places_fee_sar ?? 0) > 0)
+            <div class="financial-line">
+                <span>رسوم أماكن إضافية</span>
+                <span class="money">{{ number_format((float) $order->extra_places_fee_sar, 2) }} ر.س</span>
+            </div>
+            @endif
             <div class="financial-line">
                 <span>الخصومات والكوبونات {{ $order->coupon_code ? '('.$order->coupon_code.')' : '' }}</span>
                 <span class="money">- {{ number_format((float)$order->discount_sar, 2) }} ر.س</span>
@@ -205,6 +212,50 @@
             @endif
             <div><strong>الوقت:</strong> {{ $order->cancelled_at?->format('Y-m-d H:i:s') ?? '—' }}</div>
         </div>
+
+        @if ($cancellationDeductions->isNotEmpty())
+            <div style="margin-top:14px;">
+                <strong>الخصومات الموقعة على هذا الإلغاء</strong>
+                @foreach ($cancellationDeductions as $deduction)
+                    <div style="font-size:13.5px;line-height:26px;">
+                        {{ number_format((float) $deduction->amount_sar, 2) }} ر.س
+                        · {{ $deduction->reason }}
+                        · {{ $deduction->approval_status === 'approved' ? 'معتمد ومرحّل' : $deduction->approval_status }}
+                    </div>
+                @endforeach
+            </div>
+        @endif
+
+        @php
+            $canDeduct = in_array('system.super', $adminPermissions ?? [], true)
+                || in_array('deductions.manage', $adminPermissions ?? [], true);
+            $cancelCaptainId = (int) ($order->cancelled_by_user_id ?: $order->assignment?->captain_user_id);
+        @endphp
+        @if ($order->cancelled_by_actor === 'captain' && $canDeduct && $cancelCaptainId > 0)
+            <form method="POST" action="{{ route('admin.orders.cancellation-deduction', $order) }}" style="margin-top:16px;">
+                @csrf
+                <strong>توقيع خصم على السائق</strong>
+                <div class="form-grid" style="margin-top:10px;">
+                    <div class="form-field">
+                        <label>المبلغ (ر.س) *</label>
+                        <input class="form-control" type="number" step="0.01" min="0.01" name="amount_sar" required>
+                    </div>
+                    <div class="form-field">
+                        <label>التصنيف</label>
+                        <select class="form-control" name="category">
+                            <option value="operational_violation">مخالفة تشغيلية</option>
+                            <option value="policy_breach">عدم الالتزام بالسياسات</option>
+                            <option value="administrative">خصم إداري معتمد</option>
+                        </select>
+                    </div>
+                    <div class="form-field">
+                        <label>سبب الخصم *</label>
+                        <input class="form-control" name="reason" required maxlength="500" value="إلغاء الطلب بعد قبول العميل: {{ $endReasonLabels[$order->cancel_reason] ?? ($order->cancel_reason ?? '') }}">
+                    </div>
+                </div>
+                <button class="btn btn-danger" type="submit" style="margin-top:12px;">توقيع الخصم</button>
+            </form>
+        @endif
     </div>
 @endif
 

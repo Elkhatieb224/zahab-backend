@@ -6,12 +6,16 @@ use App\Models\Invoice;
 use App\Models\InvoiceLine;
 use App\Models\Order;
 use App\Services\Audit\AuditLogger;
+use App\Services\Notifications\NotificationService;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
 class InvoiceService
 {
-    public function __construct(private readonly AuditLogger $audit) {}
+    public function __construct(
+        private readonly AuditLogger $audit,
+        private readonly NotificationService $notifications,
+    ) {}
 
     /**
      * @param  list<array{title:string,amount_sar:float|int|string}>  $lines
@@ -26,7 +30,7 @@ class InvoiceService
             throw new InvalidArgumentException('Order is not open for invoicing');
         }
 
-        return DB::transaction(function () use ($order, $lines) {
+        $invoice = DB::transaction(function () use ($order, $lines) {
             $invoice = Invoice::query()->firstOrNew(['order_id' => $order->id]);
             if ($invoice->exists && $invoice->status === 'approved') {
                 throw new InvalidArgumentException('Approved invoice cannot be replaced');
@@ -60,6 +64,29 @@ class InvoiceService
 
             return $invoice->fresh('lines');
         });
+
+        $this->notifyCustomer($order->fresh() ?? $order, $invoice);
+
+        return $invoice;
+    }
+
+    private function notifyCustomer(Order $order, Invoice $invoice): void
+    {
+        $order->loadMissing('customer');
+        $customer = $order->customer;
+        if (! $customer) {
+            return;
+        }
+
+        $number = strtoupper(substr((string) $order->public_id, -6));
+        $amount = number_format((float) $invoice->subtotal_sar, 2, '.', '');
+        $this->notifications->notifyUser(
+            $customer,
+            'فاتورة جديدة',
+            "أرسل المندوب فاتورة مشتريات بقيمة {$amount} ر.س للطلب #{$number}. راجعها للمتابعة.",
+            'invoices',
+            ['order_id' => (string) $order->public_id],
+        );
     }
 
     public function decide(Order $order, string $decision, ?int $adminId = null): Invoice

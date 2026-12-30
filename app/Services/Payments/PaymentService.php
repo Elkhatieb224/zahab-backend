@@ -9,6 +9,7 @@ use App\Models\WalletAccount;
 use App\Models\WalletTransaction;
 use App\Services\Audit\AuditLogger;
 use App\Services\Finance\LedgerService;
+use App\Services\Pricing\TaxService;
 use App\Services\Wallets\WalletService;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -19,6 +20,7 @@ class PaymentService
         private readonly AuditLogger $audit,
         private readonly LedgerService $ledger,
         private readonly WalletService $wallets,
+        private readonly TaxService $tax,
     ) {}
 
     public function stubCapture(User $customer, Order $order, string $method, ?string $idempotencyKey = null): Payment
@@ -46,16 +48,18 @@ class PaymentService
             throw new InvalidArgumentException('Cannot pay a cancelled order');
         }
 
+        $order = $this->tax->sync($order);
         $deliveryFee = (float) ($order->delivery_fee_sar > 0 ? $order->delivery_fee_sar : ($order->price_sar ?? 0));
         $purchases = (float) ($order->purchases_amount_sar ?? 0);
         $tax = (float) ($order->tax_sar ?? 0);
         $discount = (float) ($order->discount_sar ?? 0);
+        $extraPlaces = app(\App\Services\Pricing\ExtraPlaceFee::class)->forOrder($order);
 
         if ($order->price_sar === null && $deliveryFee <= 0 && $purchases <= 0) {
             throw new InvalidArgumentException('Order has no price yet');
         }
 
-        $totalCapture = round(max(0, $deliveryFee + $purchases + $tax - $discount), 2);
+        $totalCapture = round(max(0, $deliveryFee + $extraPlaces + $purchases + $tax - $discount), 2);
         if ($totalCapture <= 0) {
             $totalCapture = round((float) $order->price_sar, 2);
         }
@@ -128,6 +132,7 @@ class PaymentService
                 'meta_json' => [
                     'purchases_amount_sar' => $purchases,
                     'delivery_fee_sar' => $deliveryFee,
+                    'extra_places_fee_sar' => app(\App\Services\Pricing\ExtraPlaceFee::class)->forOrder($order),
                     'discount_sar' => (float) $order->discount_sar,
                     'tax_sar' => (float) $order->tax_sar,
                 ],

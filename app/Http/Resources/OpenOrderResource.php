@@ -15,7 +15,7 @@ class OpenOrderResource extends JsonResource
 {
     /** Details customers fill in the order forms. Anything else in the payload stays hidden. */
     private const PAYLOAD_KEYS = [
-        'description', 'categories', 'notes', 'items', 'lines', 'tab', 'quantity', 'large_cylinder', 'water', 'from', 'to', 'preferred_store', 'refill_own',
+        'description', 'categories', 'notes', 'places', 'items', 'lines', 'tab', 'quantity', 'large_cylinder', 'water', 'from', 'to', 'preferred_store', 'refill_own',
     ];
 
     public function toArray(Request $request): array
@@ -36,6 +36,7 @@ class OpenOrderResource extends JsonResource
             'distance_km' => $this->bid_distance_km,
             'trip_distance_km' => $this->trip_distance_km,
             'suggested_price_sar' => $this->suggested_price_sar,
+            'extra_places_fee_sar' => number_format(app(\App\Services\Pricing\ExtraPlaceFee::class)->forOrder($this->resource), 2, '.', ''),
             'commission_type' => $this->commission_type,
             'commission_value' => $this->commission_value,
             'offers_until' => $this->bid_expires_at?->toIso8601String(),

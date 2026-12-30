@@ -35,6 +35,7 @@ class CaptainOrderController extends Controller
         'too_far' => 'المسافة بعيدة',
         'vehicle_problem' => 'عطل في المركبة',
         'personal_reason' => 'ظرف طارئ',
+        'customer_unreachable' => 'تعذر التواصل مع العميل',
         'other' => 'سبب آخر',
     ];
 
@@ -164,19 +165,30 @@ class CaptainOrderController extends Controller
         }
 
         $rows = Offer::query()
-            ->with('order')
+            ->with(['order.assignment', 'order.customerProfile.user', 'order.invoice'])
             ->where('captain_user_id', $user->id)
             ->latest('id')
             ->paginate($this->perPage($request));
 
-        return $this->paginated($rows->through(function (Offer $offer) {
-            $payload = (new OfferResource($offer))->resolve();
-            $payload['order_id'] = $offer->order?->public_id;
-            $payload['order_status'] = $offer->order?->status;
-            $payload['order_title'] = $offer->order?->title;
+        return $this->paginated($rows->through(
+            fn (Offer $offer) => $this->presentCaptainOffer($offer, (int) $user->id)
+        ));
+    }
 
-            return $payload;
-        }));
+    public function showOffer(Request $request, Offer $offer): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        if (! $user->captain) {
+            return $this->error('forbidden', 'Captain required', 403);
+        }
+        if ((int) $offer->captain_user_id !== (int) $user->id) {
+            return $this->error('forbidden', 'Not your offer', 403);
+        }
+
+        $offer->load(['order.assignment', 'order.customerProfile.user', 'order.invoice']);
+
+        return $this->ok($this->presentCaptainOffer($offer, (int) $user->id));
     }
 
     public function submitOffer(Request $request, Order $order, OfferService $offers): JsonResponse
@@ -263,6 +275,69 @@ class CaptainOrderController extends Controller
         }
 
         return $this->ok(['cancelled' => true]);
+    }
+
+    public function cancelAssigned(Request $request, Order $order, OrderService $orders): JsonResponse
+    {
+        $data = $request->validate([
+            'reason' => ['required', Rule::in(array_keys(self::CANCEL_REASONS))],
+            'note' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        try {
+            $orders->cancelAssigned($order, (int) $request->user()->id, $data['reason'], $data['note'] ?? null);
+        } catch (InvalidArgumentException $e) {
+            $isForeign = $e->getMessage() === 'Not your assignment';
+
+            return $this->error($isForeign ? 'forbidden' : 'cancel_unavailable', $e->getMessage(), $isForeign ? 403 : 422);
+        }
+
+        return $this->ok(['cancelled' => true]);
+    }
+
+    /** @return array<string, mixed> */
+    private function presentCaptainOffer(Offer $offer, int $captainUserId): array
+    {
+        $order = $offer->order;
+        $payload = (new OfferResource($offer))->resolve();
+        $payload['order_id'] = $order?->public_id;
+        $payload['order_status'] = $order?->status;
+        $payload['order_title'] = $order?->title;
+        $payload['service_type'] = $order?->service_type;
+        $payload['closed_reason'] = $offer->closed_reason;
+
+        $held = $order !== null && $order->isHeldBy($captainUserId);
+        $open = $held && in_array($order->status, ['offerSelected', 'pickedUp', 'onTheWay'], true);
+        $payload['can_chat'] = $open;
+        $payload['can_cancel'] = $open;
+
+        if ($order) {
+            $payload['order'] = $held
+                ? (new CaptainOrderResource($order))->resolve()
+                : $this->offerOrderSnapshot($order);
+        }
+
+        return $payload;
+    }
+
+    /** @return array<string, mixed> */
+    private function offerOrderSnapshot(Order $order): array
+    {
+        return [
+            'id' => $order->public_id,
+            'service_type' => $order->service_type,
+            'status' => $order->status,
+            'title' => $order->title,
+            'payload' => array_intersect_key($order->payload ?? [], array_flip([
+                'description', 'categories', 'notes', 'places', 'items', 'lines', 'tab', 'quantity', 'large_cylinder', 'water', 'from', 'to', 'preferred_store', 'refill_own',
+            ])),
+            'pickup_address' => $order->pickup_address,
+            'pickup_lat' => $order->pickup_lat !== null ? (float) $order->pickup_lat : null,
+            'pickup_lng' => $order->pickup_lng !== null ? (float) $order->pickup_lng : null,
+            'delivery_address' => $order->delivery_address,
+            'delivery_lat' => $order->delivery_lat !== null ? (float) $order->delivery_lat : null,
+            'delivery_lng' => $order->delivery_lng !== null ? (float) $order->delivery_lng : null,
+        ];
     }
 
     private function heldOrder(Captain $captain, string $assignmentStatus): ?CaptainOrderResource

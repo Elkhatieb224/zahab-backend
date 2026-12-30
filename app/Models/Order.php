@@ -20,6 +20,7 @@ class Order extends Model
         'price_sar',
         'purchases_amount_sar',
         'delivery_fee_sar',
+        'extra_places_fee_sar',
         'discount_sar',
         'tax_sar',
         'platform_commission_sar',
@@ -71,6 +72,7 @@ class Order extends Model
             'price_sar' => 'decimal:2',
             'purchases_amount_sar' => 'decimal:2',
             'delivery_fee_sar' => 'decimal:2',
+            'extra_places_fee_sar' => 'decimal:2',
             'discount_sar' => 'decimal:2',
             'tax_sar' => 'decimal:2',
             'platform_commission_sar' => 'decimal:2',
@@ -261,9 +263,10 @@ class Order extends Model
     {
         $purchases = (float) ($this->purchases_amount_sar ?? 0);
         $delivery = (float) ($this->delivery_fee_sar ?: ($this->price_sar ?? 0));
+        $extraPlaces = app(\App\Services\Pricing\ExtraPlaceFee::class)->forOrder($this);
         $tax = (float) ($this->tax_sar ?? 0);
         $discount = (float) ($this->discount_sar ?? 0);
 
-        return number_format(max(0, $purchases + $delivery + $tax - $discount), 2, '.', '');
+        return number_format(max(0, $purchases + $delivery + $extraPlaces + $tax - $discount), 2, '.', '');
     }
 }

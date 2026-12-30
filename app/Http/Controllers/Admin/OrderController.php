@@ -5,11 +5,13 @@ namespace App\Http\Controllers\Admin;
 use App\Domain\Orders\OrderStatus;
 use App\Http\Controllers\Controller;
 use App\Models\Captain;
+use App\Models\DriverDeduction;
 use App\Models\Order;
 use App\Models\OrderReceipt;
 use App\Models\ServiceArea;
 use App\Models\Setting;
 use App\Services\Orders\OrderService;
+use App\Services\Rewards\RewardPenaltyService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
@@ -119,6 +121,11 @@ class OrderController extends Controller
 
         $mapsKey = Setting::query()->find('maps.google_api_key')?->getSecretValue();
 
+        $cancellationDeductions = DriverDeduction::query()
+            ->where('order_id', $order->id)
+            ->latest('id')
+            ->get();
+
         return view('admin.orders.show', compact(
             'order',
             'approvedDrivers',
@@ -126,7 +133,45 @@ class OrderController extends Controller
             'isLocationStale',
             'staleMinutes',
             'mapsKey',
+            'cancellationDeductions',
         ));
+    }
+
+    public function deductCancellation(Request $request, Order $order, RewardPenaltyService $penalties): RedirectResponse
+    {
+        if ($order->status !== 'cancelled' || $order->cancelled_by_actor !== 'captain') {
+            return back()->withErrors('الخصم من نافذة الإلغاء متاح فقط عندما يلغي السائق الطلب.');
+        }
+
+        $captainUserId = (int) ($order->cancelled_by_user_id ?: $order->assignment?->captain_user_id);
+        if ($captainUserId < 1) {
+            return back()->withErrors('لا يوجد سائق مرتبط بهذا الإلغاء.');
+        }
+
+        $data = $request->validate([
+            'amount_sar' => ['required', 'numeric', 'min:0.01'],
+            'reason' => ['required', 'string', 'max:500'],
+            'category' => ['nullable', 'string', 'max:48'],
+        ]);
+
+        try {
+            $penalties->createDeductions(
+                [
+                    'category' => $data['category'] ?: 'operational_violation',
+                    'calc_type' => 'fixed',
+                    'amount_sar' => $data['amount_sar'],
+                    'reason' => $data['reason'],
+                    'order_id' => $order->id,
+                ],
+                [$captainUserId],
+                (int) auth('admin')->id(),
+                true,
+            );
+        } catch (InvalidArgumentException $e) {
+            return back()->withErrors($e->getMessage());
+        }
+
+        return back()->with('status', 'تم توقيع الخصم على السائق وترحيله للدفتر.');
     }
 
     public function cancel(Request $request, Order $order, OrderService $orders): RedirectResponse

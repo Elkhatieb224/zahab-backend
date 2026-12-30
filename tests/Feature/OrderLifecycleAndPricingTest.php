@@ -69,26 +69,26 @@ class OrderLifecycleAndPricingTest extends TestCase
         $orders->reassign($order, $captain, $this->super->id, 'إسناد تشغيلي مباشر');
         $this->assertSame($captainUser->id, $order->fresh()->assignment->captain_user_id);
 
-        // Scenario 8 & 9: Record Purchase Amount (150) SEPARATELY from Delivery Fee (20) - Discount (5) = 165 SAR
-        $orders->reconcilePurchases($order->fresh(), 150.00, 20.00, 5.00, 0.00, $this->super->id);
+        // Scenario 8 & 9: Purchases (150) stay separate from delivery (20). VAT is 15% of delivery (3). Discount (5).
+        $orders->reconcilePurchases($order->fresh(), 150.00, 20.00, 5.00, 3.00, $this->super->id);
         $order->refresh();
 
         $this->assertSame('150.00', number_format((float) $order->purchases_amount_sar, 2, '.', ''));
         $this->assertSame('20.00', number_format((float) $order->delivery_fee_sar, 2, '.', ''));
         $this->assertSame('5.00', number_format((float) $order->discount_sar, 2, '.', ''));
-        $this->assertSame('165.00', $order->computeExpectedTotalSar());
+        $this->assertSame('168.00', $order->computeExpectedTotalSar());
 
-        // Scenario 10: Record Electronic Payment (165 SAR)
+        // Scenario 10: Record Electronic Payment (168 SAR)
         $order->update(['status' => OrderStatus::OfferSelected->value]);
         $payment = app(PaymentService::class)->stubCapture($customerUser, $order->fresh(), 'mada');
         $this->assertSame('captured', $payment->status);
-        $this->assertSame('165.00', number_format((float) $payment->amount_sar, 2, '.', ''));
+        $this->assertSame('168.00', number_format((float) $payment->amount_sar, 2, '.', ''));
         $this->assertSame('matched', $order->fresh()->reconciliation_status);
 
         // Purchases (150) recorded as purchases_pass_through, NOT platform revenue!
         $summary = app(LedgerService::class)->platformSummary();
         $this->assertSame('150.00', $summary['purchases_pass_through']);
-        $this->assertSame('165.00', $summary['electronic_payments']);
+        $this->assertSame('168.00', $summary['electronic_payments']);
 
         // Scenario 7: Complete Order & Verify Status History
         $orders->transition($order->fresh(), DomainOrderStatus::Delivered, $this->super->id, 'تم التسليم والتحقق', force: true);

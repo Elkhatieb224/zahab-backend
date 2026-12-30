@@ -13,6 +13,28 @@ class CaptainInvoiceController extends Controller
 {
     use ApiResponses;
 
+    public function show(Request $request, Order $order): JsonResponse
+    {
+        if (! $order->isHeldBy((int) $request->user()->id)) {
+            return $this->error('forbidden', 'Not your assignment', 403);
+        }
+
+        $invoice = $order->invoice()->with('lines')->first();
+        if (! $invoice) {
+            return $this->error('not_found', 'Invoice not found', 404);
+        }
+
+        return $this->ok([
+            'status' => $invoice->status,
+            'subtotal_sar' => number_format((float) $invoice->subtotal_sar, 2, '.', ''),
+            'currency' => 'SAR',
+            'lines' => $invoice->lines->map(fn ($line) => [
+                'title' => $line->title,
+                'amount_sar' => number_format((float) $line->amount_sar, 2, '.', ''),
+            ]),
+        ]);
+    }
+
     public function store(Request $request, Order $order, InvoiceService $invoices): JsonResponse
     {
         if (! $order->isHeldBy((int) $request->user()->id)) {

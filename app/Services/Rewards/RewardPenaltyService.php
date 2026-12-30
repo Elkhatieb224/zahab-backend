@@ -225,6 +225,7 @@ class RewardPenaltyService
                 $deduction = DriverDeduction::query()->create([
                     'idempotency_key' => $idempotency,
                     'captain_user_id' => $captain->user_id,
+                    'order_id' => $data['order_id'] ?? null,
                     'driver_type_snapshot' => $captain->driver_type ?: Captain::TYPE_INDEPENDENT,
                     'category' => (string) ($data['category'] ?? 'ops_violation'),
                     'calc_type' => (string) ($data['calc_type'] ?? 'fixed'),

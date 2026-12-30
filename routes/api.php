@@ -108,10 +108,13 @@ Route::prefix('v1')->group(function () {
             Route::get('orders/{order}', [CaptainOrderController::class, 'show']);
             Route::post('orders/{order}/offers', [CaptainOrderController::class, 'submitOffer']);
             Route::post('orders/{order}/cancel-queued', [CaptainOrderController::class, 'cancelQueued']);
+            Route::post('orders/{order}/cancel', [CaptainOrderController::class, 'cancelAssigned']);
             Route::post('orders/{order}/location', [CaptainLocationController::class, 'store']);
             Route::get('offers', [CaptainOrderController::class, 'myOffers']);
+            Route::get('offers/{offer}', [CaptainOrderController::class, 'showOffer']);
             Route::post('offers/{offer}/withdraw', [CaptainOrderController::class, 'withdrawOffer']);
             Route::post('presence', [CaptainOrderController::class, 'presence']);
+            Route::get('orders/{order}/invoice', [CaptainInvoiceController::class, 'show']);
             Route::post('orders/{order}/invoice', [CaptainInvoiceController::class, 'store']);
             Route::post('orders/{order}/status', [CaptainStatusController::class, 'update']);
             Route::post('orders/{order}/picked-up', [CaptainStatusController::class, 'pickedUp']);

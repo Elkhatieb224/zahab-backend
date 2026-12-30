@@ -180,6 +180,9 @@ Route::prefix('admin')->name('admin.')->middleware('admin.locale')->group(functi
         Route::post('orders/{order}/cancel', [OrderController::class, 'cancel'])
             ->middleware('admin.permission:orders.cancel')
             ->name('orders.cancel');
+        Route::post('orders/{order}/cancellation-deduction', [OrderController::class, 'deductCancellation'])
+            ->middleware('admin.permission:deductions.manage')
+            ->name('orders.cancellation-deduction');
         Route::post('orders/{order}/force-status', [OrderController::class, 'forceStatus'])
             ->middleware('admin.permission:orders.force_status')
             ->name('orders.force-status');

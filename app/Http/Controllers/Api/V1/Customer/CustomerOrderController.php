@@ -14,6 +14,7 @@ use App\Services\Dispatch\OrderDispatchService;
 use App\Services\Offers\OfferService;
 use App\Services\Orders\DeliveryCodeService;
 use App\Services\Orders\OrderService;
+use App\Services\Pricing\TaxService;
 use DomainException;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
@@ -192,6 +193,7 @@ class CustomerOrderController extends Controller
 
     private function present(Order $order): CustomerOrderResource
     {
+        app(TaxService::class)->sync($order);
         $order->refresh()->load([...CustomerOrderResource::RELATIONS, 'invoice']);
         $order->setRelation('offers', $this->currentOffers($order));
 

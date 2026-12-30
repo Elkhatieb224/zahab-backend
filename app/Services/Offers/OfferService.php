@@ -16,6 +16,7 @@ use App\Services\Dispatch\CaptainSlots;
 use App\Services\Dispatch\OrderDispatchService;
 use App\Services\Notifications\NotificationService;
 use App\Services\Orders\DeliveryCodeService;
+use App\Services\Pricing\TaxService;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -28,6 +29,7 @@ class OfferService
         private readonly DeliveryCodeService $deliveryCodes,
         private readonly OrderDispatchService $dispatch,
         private readonly CaptainSlots $slots,
+        private readonly TaxService $tax,
     ) {}
 
     /**
@@ -132,6 +134,7 @@ class OfferService
                 'accepted_at' => now(),
                 'status_changed_at' => now(),
             ])->save();
+            $this->tax->sync($locked);
 
             OrderStatusHistory::query()->create([
                 'order_id' => $locked->id,

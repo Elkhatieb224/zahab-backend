@@ -81,6 +81,12 @@ class FulfillmentFlowTest extends TestCase
             ],
         ])->assertCreated();
 
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $customerUser->id,
+            'category' => 'invoices',
+            'title' => 'فاتورة جديدة',
+        ]);
+
         Sanctum::actingAs($customerUser);
         $this->postJson("/api/v1/customer/orders/{$orderId}/invoice/decision", [
             'decision' => 'approve',

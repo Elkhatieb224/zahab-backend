@@ -38,7 +38,7 @@ class SettingsSeeder extends Seeder
 
             // Finance, Pricing & Tax
             'commission.rule' => ['group' => 'finance', 'label_ar' => 'قاعدة عمولة المنصة', 'label_en' => 'Platform Commission Rule', 'value' => null, 'secret' => false],
-            'tax.enabled' => ['group' => 'finance', 'label_ar' => 'تفعيل الضريبة (VAT)', 'label_en' => 'Enable VAT', 'value' => ['value' => false], 'secret' => false],
+            'tax.enabled' => ['group' => 'finance', 'label_ar' => 'تفعيل الضريبة (VAT)', 'label_en' => 'Enable VAT', 'value' => ['value' => true], 'secret' => false],
             'tax.rate_percent' => ['group' => 'finance', 'label_ar' => 'نسبة الضريبة (%)', 'label_en' => 'VAT Rate (%)', 'value' => ['value' => 15], 'secret' => false],
             'wallet.max_single_adjustment_sar' => ['group' => 'finance', 'label_ar' => 'الحد الأقصى لتعديل المحفظة (ر.س)', 'label_en' => 'Max Wallet Adjustment (SAR)', 'value' => ['value' => 2000], 'secret' => false],
             'min_withdrawal_sar' => ['group' => 'finance', 'label_ar' => 'الحد الأدنى للسحب (ر.س)', 'label_en' => 'Min Withdrawal (SAR)', 'value' => ['value' => 0], 'secret' => false],

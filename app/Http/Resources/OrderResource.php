@@ -29,6 +29,7 @@ class OrderResource extends JsonResource
             'title' => $this->title,
             'price_sar' => $this->price_sar !== null ? number_format((float) $this->price_sar, 2, '.', '') : null,
             'delivery_fee_sar' => $this->delivery_fee_sar !== null ? number_format((float) $this->delivery_fee_sar, 2, '.', '') : null,
+            'extra_places_fee_sar' => number_format(app(\App\Services\Pricing\ExtraPlaceFee::class)->forOrder($this->resource), 2, '.', ''),
             'purchases_amount_sar' => $this->purchases_amount_sar !== null ? number_format((float) $this->purchases_amount_sar, 2, '.', '') : null,
             'discount_sar' => $this->discount_sar !== null ? number_format((float) $this->discount_sar, 2, '.', '') : null,
             'tax_sar' => $this->tax_sar !== null ? number_format((float) $this->tax_sar, 2, '.', '') : null,

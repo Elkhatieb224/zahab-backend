@@ -67,19 +67,21 @@ class EarningService
             return $existing;
         }
 
-        // Delivery fee ONLY (never includes purchases_amount_sar!)
-        $gross = (float) ($order->delivery_fee_sar > 0 ? $order->delivery_fee_sar : ($order->price_sar ?? 0));
+        // Delivery fee and extra-place fee. Purchases stay a pass-through.
+        $delivery = (float) ($order->delivery_fee_sar > 0 ? $order->delivery_fee_sar : ($order->price_sar ?? 0));
+        $extraPlaces = app(\App\Services\Pricing\ExtraPlaceFee::class)->forOrder($order);
+        $gross = round($delivery + $extraPlaces, 2);
 
         $rule = $this->pricing->resolveRule($order->service_area_id, $order->service_type, $order->created_at);
         $commission = $captain
-            ? $this->pricing->calculateIndependentCommission($captain, $gross, $rule, $order->pricing_snapshot_json)
+            ? $this->pricing->calculateIndependentCommission($captain, $delivery, $rule, $order->pricing_snapshot_json)
             : 0.0;
 
         $net = round(max(0, $gross - $commission), 2);
 
-        return DB::transaction(function () use ($order, $assignment, $gross, $commission, $net) {
+        return DB::transaction(function () use ($order, $assignment, $delivery, $gross, $commission, $net) {
             $order->update([
-                'delivery_fee_sar' => $gross,
+                'delivery_fee_sar' => $delivery,
                 'platform_commission_sar' => $commission,
             ]);
 

@@ -72,9 +72,15 @@ class CustomerWalletHistoryTest extends TestCase
         ])->assertCreated()
             ->assertJsonPath('data.balance_sar', '195.50');
 
+        $this->postJson('/api/v1/customer/wallet/top-up', [
+            'amount_sar' => 75.5,
+            'method' => 'card',
+        ])->assertCreated()
+            ->assertJsonPath('data.balance_sar', '271.00');
+
         $titles = collect($this->getJson('/api/v1/customer/wallet')->json('data.transactions'))->pluck('title');
         $this->assertTrue($titles->contains('شحن رصيد'));
-        $this->assertSame('195.50', number_format((float) WalletAccount::query()->where('customer_user_id', $customer->id)->value('balance_sar'), 2, '.', ''));
+        $this->assertSame('271.00', number_format((float) WalletAccount::query()->where('customer_user_id', $customer->id)->value('balance_sar'), 2, '.', ''));
     }
 
     public function test_customer_sees_available_coupons(): void

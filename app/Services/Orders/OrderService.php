@@ -18,6 +18,7 @@ use App\Services\Dispatch\CaptainSlots;
 use App\Services\Dispatch\OrderDispatchService;
 use App\Services\Earnings\EarningService;
 use App\Services\Notifications\NotificationService;
+use App\Services\Pricing\ExtraPlaceFee;
 use App\Services\Pricing\PricingService;
 use App\Support\Geo;
 use Illuminate\Support\Facades\DB;
@@ -31,6 +32,7 @@ class OrderService
         private readonly AuditLogger $audit,
         private readonly EarningService $earnings,
         private readonly PricingService $pricing,
+        private readonly ExtraPlaceFee $extraPlaceFee,
         private readonly NotificationService $notifications,
         private readonly OrderDispatchService $dispatch,
         private readonly CaptainSlots $slots,
@@ -57,7 +59,10 @@ class OrderService
         $activeRule = $this->pricing->resolveRule($areaId, $serviceType->value);
         $snapshot = $this->pricing->snapshot($activeRule);
 
-        $locations = $this->checkedLocations($serviceType, $this->extractLocations($payload, $extra));
+        $locations = $this->checkedLocations(
+            $serviceType,
+            $this->withStorePlaces($serviceType, $payload, $this->extractLocations($payload, $extra)),
+        );
 
         return DB::transaction(function () use ($customerUserId, $serviceType, $payload, $title, $couponCode, $extra, $areaId, $snapshot, $locations) {
             $order = Order::query()->create(array_merge([
@@ -70,6 +75,9 @@ class OrderService
                 'coupon_code' => $couponCode,
                 'offers_count' => 0,
                 'pricing_snapshot_json' => $snapshot,
+                'extra_places_fee_sar' => $serviceType === ServiceType::StoreOrder
+                    ? $this->extraPlaceFee->forPayload($payload)
+                    : 0,
                 'status_changed_at' => now(),
             ], $locations, array_intersect_key($extra, array_flip([
                 'pickup_address', 'pickup_lat', 'pickup_lng',
@@ -173,6 +181,27 @@ class OrderService
             }
             if ($holder->status !== 'queued') {
                 throw new InvalidArgumentException('بدأ تنفيذ هذا الطلب، تواصل مع الدعم لإلغائه');
+            }
+
+            return $this->cancel($locked, 'captain', $reason, null, false, $captainUserId, $note);
+        }, 3);
+    }
+
+    /**
+     * After the customer accepts, the assigned captain may cancel with a reason.
+     * The reason is stored on the order for the admin panel.
+     */
+    public function cancelAssigned(Order $order, int $captainUserId, string $reason, ?string $note = null): Order
+    {
+        return DB::transaction(function () use ($order, $captainUserId, $reason, $note) {
+            $locked = $this->slots->lockOrder($order->id, $captainUserId);
+            $holder = $this->openAssignment($locked);
+
+            if ((int) $holder?->captain_user_id !== $captainUserId) {
+                throw new InvalidArgumentException('Not your assignment');
+            }
+            if (! in_array($locked->status, ['offerSelected', 'pickedUp', 'onTheWay'], true)) {
+                throw new InvalidArgumentException('لا يمكن إلغاء هذا الطلب في حالته الحالية');
             }
 
             return $this->cancel($locked, 'captain', $reason, null, false, $captainUserId, $note);
@@ -368,7 +397,7 @@ class OrderService
                 'total_paid_sar', 'reconciliation_status', 'reconciliation_diff_sar',
             ]);
 
-            $expected = round(max(0, $actualPurchasesSar + $deliveryFeeSar + $taxSar - $discountSar), 2);
+            $expected = round(max(0, $actualPurchasesSar + $deliveryFeeSar + $this->extraPlaceFee->forOrder($order) + $taxSar - $discountSar), 2);
             $paid = round((float) $order->total_paid_sar, 2);
             $diff = round($paid - $expected, 2);
 
@@ -419,6 +448,55 @@ class OrderService
             ->whereIn('status', ['active', 'queued'])
             ->lockForUpdate()
             ->first();
+    }
+
+    /**
+     * A store order may name a map point for each place. The first place becomes the pickup
+     * so the trip distance and the suggested captain price follow that route.
+     *
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $locations
+     * @return array<string, mixed>
+     */
+    private function withStorePlaces(ServiceType $type, array $payload, array $locations): array
+    {
+        if ($type !== ServiceType::StoreOrder) {
+            return $locations;
+        }
+
+        $places = $payload['places'] ?? null;
+        if (! is_array($places) || $places === []) {
+            return $locations;
+        }
+
+        $errors = [];
+        $first = null;
+        foreach (array_values($places) as $index => $place) {
+            if (! is_array($place)) {
+                $errors["places.$index"] = 'حدد موقع كل مكان على الخريطة';
+                continue;
+            }
+            $address = trim((string) ($place['address'] ?? ''));
+            if ($address === '' || ! Geo::isValid($place['lat'] ?? null, $place['lng'] ?? null)) {
+                $errors["places.$index"] = 'حدد موقع كل مكان على الخريطة';
+                continue;
+            }
+            $first ??= [
+                'pickup_address' => $address,
+                'pickup_lat' => (float) $place['lat'],
+                'pickup_lng' => (float) $place['lng'],
+            ];
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        if ($first !== null && ! Geo::isValid($locations['pickup_lat'] ?? null, $locations['pickup_lng'] ?? null)) {
+            return array_merge($locations, $first);
+        }
+
+        return $locations;
     }
 
     /**
