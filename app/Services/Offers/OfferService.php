@@ -78,10 +78,11 @@ class OfferService
 
             $customer = User::query()->find($locked->customer_user_id);
             if ($customer) {
+                $quoted = app(\App\Services\Pricing\CustomerOfferQuote::class)->forBid($locked, $price);
                 $this->notifications->notifyUser(
                     $customer,
                     'عرض جديد',
-                    'وصلك عرض بقيمة '.number_format($price, 2).' ر.س',
+                    'وصلك عرض بقيمة '.number_format($quoted['total_sar'], 2).' ر.س شامل الضريبة والتكاليف',
                     'offers',
                     ['order_id' => $locked->public_id, 'offer_id' => $offer->id],
                 );
@@ -163,7 +164,7 @@ class OfferService
                 $this->notifications->notifyUser(
                     $captainUser,
                     $assignment->status === 'queued' ? 'لديك طلب قادم' : 'تم قبول عرضك',
-                    'قبل العميل عرضك وأصبح السعر المعتمد '.number_format((float) $lockedOffer->price_sar, 2).' ر.س'
+                    'قبل العميل عرضك وأصبح سعر التوصيل المعتمد '.number_format((float) $lockedOffer->price_sar, 2).' ر.س'
                         .($assignment->status === 'queued' ? '، ويبدأ تلقائيًا بعد إنهاء طلبك الحالي' : ''),
                     'offers',
                     ['order_id' => $locked->public_id],
@@ -175,7 +176,7 @@ class OfferService
                 $this->notifications->notifyUser(
                     $customer,
                     'تم قبول العرض',
-                    'سعر الرحلة المعتمد هو '.number_format((float) $lockedOffer->price_sar, 2).' ر.س',
+                    'سعر الرحلة المعتمد هو '.number_format(app(\App\Services\Pricing\CustomerOfferQuote::class)->forBid($locked, (float) $lockedOffer->price_sar)['total_sar'], 2).' ر.س شامل الضريبة والتكاليف',
                     'orders',
                     ['order_id' => $locked->public_id],
                 );

@@ -64,8 +64,8 @@ class ExtraPlaceFeeTest extends TestCase
             'method' => 'wallet',
         ])->assertCreated();
 
-        $this->assertSame('162.50', number_format((float) $order->fresh()->total_paid_sar, 2, '.', ''));
-        $this->assertSame('7.50', number_format((float) $order->fresh()->tax_sar, 2, '.', ''));
+        $this->assertSame('163.25', number_format((float) $order->fresh()->total_paid_sar, 2, '.', ''));
+        $this->assertSame('8.25', number_format((float) $order->fresh()->tax_sar, 2, '.', ''));
     }
 
     public function test_a_single_store_place_has_no_extra_fee(): void

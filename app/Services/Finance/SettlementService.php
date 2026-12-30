@@ -58,9 +58,18 @@ class SettlementService
                 ->when($alreadySettledOrderIds !== [], fn ($q) => $q->whereNotIn('order_id', $alreadySettledOrderIds))
                 ->get();
 
+            $purchaseEntries = EarningEntry::query()
+                ->where('captain_user_id', $captain->user_id)
+                ->where('kind', 'purchases')
+                ->where('status', 'available')
+                ->whereBetween('created_at', [$start, $end])
+                ->when($alreadySettledOrderIds !== [], fn ($q) => $q->whereNotIn('order_id', $alreadySettledOrderIds))
+                ->get();
+            $purchasesByOrder = $purchaseEntries->keyBy('order_id');
+
             $gross = round((float) $earnings->sum('gross_sar'), 2);
             $commission = round((float) $earnings->sum('commission_sar'), 2);
-            $orderNet = round((float) $earnings->sum('net_sar'), 2);
+            $orderNet = round((float) $earnings->sum('net_sar') + (float) $purchaseEntries->sum('net_sar'), 2);
 
             $rewards = round((float) DriverReward::query()
                 ->where('captain_user_id', $captain->user_id)
@@ -74,7 +83,7 @@ class SettlementService
                 ->whereBetween('created_at', [$start, $end])
                 ->sum('amount_sar'), 2);
 
-            if ($earnings->isEmpty() && $rewards <= 0 && $deductions <= 0) {
+            if ($earnings->isEmpty() && $purchaseEntries->isEmpty() && $rewards <= 0 && $deductions <= 0) {
                 throw new InvalidArgumentException('لا توجد طلبات غير مسوّاة أو حركات مالية متاحة للتسوية في هذه الفترة.');
             }
 
@@ -95,8 +104,21 @@ class SettlementService
                 'created_by_admin_id' => $adminId,
             ]);
 
+            $settledOrderIds = [];
             foreach ($earnings as $entry) {
                 if ($entry->order_id) {
+                    $purchaseNet = (float) ($purchasesByOrder->get($entry->order_id)?->net_sar ?? 0);
+                    DriverSettlementOrder::query()->create([
+                        'settlement_id' => $settlement->id,
+                        'order_id' => $entry->order_id,
+                        'driver_net_sar' => round((float) $entry->net_sar + $purchaseNet, 2),
+                        'created_at' => now(),
+                    ]);
+                    $settledOrderIds[] = $entry->order_id;
+                }
+            }
+            foreach ($purchaseEntries as $entry) {
+                if ($entry->order_id && ! in_array($entry->order_id, $settledOrderIds, true)) {
                     DriverSettlementOrder::query()->create([
                         'settlement_id' => $settlement->id,
                         'order_id' => $entry->order_id,

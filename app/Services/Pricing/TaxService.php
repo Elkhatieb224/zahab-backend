@@ -6,7 +6,7 @@ use App\Models\Order;
 use App\Models\Setting;
 
 /**
- * VAT is charged on the delivery fee. Purchases stay a pass-through amount.
+ * VAT is charged on delivery fees, including extra-place fees. Purchases stay untaxed.
  */
 class TaxService
 {
@@ -38,8 +38,7 @@ class TaxService
             return $order;
         }
 
-        $delivery = (float) ($order->delivery_fee_sar > 0 ? $order->delivery_fee_sar : ($order->price_sar ?? 0));
-        $tax = $this->onDelivery($delivery);
+        $tax = $this->onDelivery($this->taxableDeliveryAmount($order));
         if (round((float) ($order->tax_sar ?? 0), 2) === $tax) {
             return $order;
         }
@@ -47,6 +46,14 @@ class TaxService
         $order->forceFill(['tax_sar' => $tax])->save();
 
         return $order;
+    }
+
+    public function taxableDeliveryAmount(Order $order): float
+    {
+        $delivery = (float) ($order->delivery_fee_sar > 0 ? $order->delivery_fee_sar : ($order->price_sar ?? 0));
+        $extraPlaces = app(ExtraPlaceFee::class)->forOrder($order);
+
+        return round(max(0, $delivery + $extraPlaces), 2);
     }
 
     private function alreadyPaid(Order $order): bool

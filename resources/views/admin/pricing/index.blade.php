@@ -34,8 +34,8 @@
                     @endforeach
                 </select>
             </div>
-            <div class="form-field"><label>سعر الكيلومتر (ر.س) *</label><input class="form-control" type="number" step="0.01" name="price_per_km_sar" value="2.50" required></div>
-            <div class="form-field"><label>رسوم الطلب (ر.س) *</label><input class="form-control" type="number" step="0.01" name="min_delivery_fee_sar" value="15.00" required></div>
+            <div class="form-field"><label>سعر الكيلومتر (ر.س) *</label><input class="form-control" type="number" step="0.01" min="0" name="price_per_km_sar" value="2.50" required></div>
+            <div class="form-field"><label>رسوم الطلب الثابتة (ر.س) *</label><input class="form-control" type="number" step="0.01" min="0" name="min_delivery_fee_sar" value="15.00" required></div>
             <div class="form-field"><label>رسوم الخدمة (ر.س)</label><input class="form-control" type="number" step="0.01" name="service_fee_sar" value="0"></div>
             <div class="form-field">
                 <label>نوع عمولة المنصة (للمستقلين)</label>
@@ -52,6 +52,7 @@
             <div class="form-field"><label>تاريخ بدء التطبيق</label><input class="form-control" type="date" name="effective_from" value="{{ now()->toDateString() }}"></div>
             <div class="form-field"><label>تاريخ الانتهاء</label><input class="form-control" type="date" name="effective_to"></div>
         </div>
+        <label style="font-size:13px;margin-inline-end:12px;"><input type="checkbox" name="suggested_pricing_enabled" value="1" checked> تفعيل السعر المقترح</label>
         <button class="btn btn-primary" type="submit">حفظ قاعدة التسعير</button>
     </form>
 </div>
@@ -67,8 +68,8 @@
     <form method="POST" action="{{ route('admin.pricing.update', $rule) }}" data-confirm="{{ __('admin.common.confirm_sensitive') }}">
         @csrf
         <div class="form-grid">
-            <div class="form-field"><label>سعر الكم</label><input class="form-control" type="number" step="0.01" name="price_per_km_sar" value="{{ $rule->price_per_km_sar }}" required></div>
-            <div class="form-field"><label>رسوم الطلب (ر.س)</label><input class="form-control" type="number" step="0.01" name="min_delivery_fee_sar" value="{{ $rule->min_delivery_fee_sar }}" required></div>
+            <div class="form-field"><label>سعر الكيلومتر (ر.س)</label><input class="form-control" type="number" step="0.01" min="0" name="price_per_km_sar" value="{{ $rule->price_per_km_sar }}" required></div>
+            <div class="form-field"><label>رسوم الطلب الثابتة (ر.س)</label><input class="form-control" type="number" step="0.01" min="0" name="min_delivery_fee_sar" value="{{ $rule->min_delivery_fee_sar }}" required></div>
             <div class="form-field"><label>رسوم الخدمة</label><input class="form-control" type="number" step="0.01" name="service_fee_sar" value="{{ $rule->service_fee_sar }}"></div>
             <div class="form-field">
                 <label>نوع العمولة</label>
@@ -81,6 +82,7 @@
             <div class="form-field"><label>سبب التعديل (إلزامي) *</label><input class="form-control" name="reason" placeholder="تعديل موسمي / تحديث السياسة..." required></div>
         </div>
         <label style="font-size:13px;margin-inline-end:12px;"><input type="checkbox" name="is_active" value="1" @checked($rule->is_active)> القاعدة فعالة</label>
+        <label style="font-size:13px;margin-inline-end:12px;"><input type="checkbox" name="suggested_pricing_enabled" value="1" @checked($rule->suggested_pricing_enabled ?? true)> تفعيل السعر المقترح</label>
         <button class="btn btn-sm btn-primary" type="submit">تحديث القاعدة (إصدار نسخة جديدة)</button>
     </form>
 

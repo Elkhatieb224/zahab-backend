@@ -6,6 +6,7 @@ use App\Models\AdminUser;
 use App\Models\Captain;
 use App\Models\Order;
 use App\Models\PricingRule;
+use App\Models\ServiceArea;
 use App\Services\Pricing\PricingService;
 use App\Support\Geo;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -43,7 +44,7 @@ class CaptainSuggestedPriceTest extends TestCase
         $captain = $this->captain(1);
         $order = $this->createOrder($this->customer());
         $tripKm = round(Geo::distanceKm(24.7100000, 46.6700000, 24.75, 46.70), 2);
-        $expected = $pricing->estimateDeliveryFee($rule, $tripKm);
+        $expected = $pricing->estimateTripFare($order->pricing_snapshot_json, $tripKm);
 
         $shown = $this->as($captain)->getJson("/api/v1/captain/orders/{$order->public_id}")->assertOk()->json('data');
 
@@ -80,7 +81,7 @@ class CaptainSuggestedPriceTest extends TestCase
         ])->assertCreated()->json('data.id');
         $farOrder = Order::query()->where('public_id', $far)->firstOrFail();
         $farKm = $pricing->tripDistanceKm($farOrder);
-        $farPrice = $pricing->estimateDeliveryFee($rule->fresh(), $farKm ?? 0);
+        $farPrice = $pricing->estimateTripFare($farOrder->pricing_snapshot_json, $farKm ?? 0);
         $this->assertGreaterThan($tripKm, $farKm);
 
         $car = $this->captain(1, ['vehicle_class' => 'car']);
@@ -148,7 +149,7 @@ class CaptainSuggestedPriceTest extends TestCase
         $order = Order::query()->where('public_id', $id)->firstOrFail();
         $tripKm = $pricing->tripDistanceKm($order);
         $directKm = round(\App\Support\Geo::distanceKm(24.7100000, 46.6700000, 24.75, 46.70), 2);
-        $expected = $pricing->estimateDeliveryFee($rule, $tripKm ?? 0);
+        $expected = $pricing->estimateTripFare($order->pricing_snapshot_json, $tripKm ?? 0);
 
         $this->assertNotNull($tripKm);
         $legKm = round(
@@ -167,5 +168,92 @@ class CaptainSuggestedPriceTest extends TestCase
         $this->assertSame('5.00', $shown['extra_places_fee_sar']);
         $this->assertSame('5.00', number_format((float) $order->fresh()->extra_places_fee_sar, 2, '.', ''));
         $this->assertNotSame(number_format($expected + 5, 2, '.', ''), $shown['suggested_price_sar']);
+    }
+
+    public function test_an_area_rule_prices_an_order_that_arrived_without_a_service_area(): void
+    {
+        $admin = AdminUser::query()->where('email', 'admin@zahab.local')->firstOrFail();
+        $area = ServiceArea::query()->create([
+            'code' => 'bani-suef',
+            'name_ar' => 'بني سويف',
+            'center_lat' => 29.0661000,
+            'center_lng' => 31.0994000,
+            'is_active' => true,
+        ]);
+        $pricing = app(PricingService::class);
+        $rule = $pricing->createRule([
+            'name_ar' => 'تسعير بني سويف',
+            'service_area_id' => $area->id,
+            'price_per_km_sar' => 2.00,
+            'min_delivery_fee_sar' => 15.00,
+            'service_fee_sar' => 0,
+            'platform_commission_type' => 'percent',
+            'platform_commission_value' => 10.00,
+            'effective_from' => now()->subDay(),
+            'is_active' => true,
+        ], $admin->id);
+
+        $customer = $this->customer();
+        $captain = $this->captain(1, [
+            'last_lat' => 29.0700000,
+            'last_lng' => 31.0900000,
+        ]);
+        $id = $this->as($customer)->postJson('/api/v1/customer/orders', [
+            'service_type' => 'storeOrder',
+            'delivery_address' => 'البيت – قسم بني سويف',
+            'delivery_lat' => 29.0700000,
+            'delivery_lng' => 31.0900000,
+            'payload' => [
+                'categories' => ['cafe'],
+                'notes' => ['cafe' => 'قهوة'],
+                'places' => [
+                    ['category' => 'cafe', 'address' => 'قسم بني سويف', 'lat' => 29.0780000, 'lng' => 31.0980000],
+                ],
+            ],
+        ])->assertCreated()->json('data.id');
+
+        $order = Order::query()->where('public_id', $id)->firstOrFail();
+        $tripKm = $pricing->tripDistanceKm($order);
+        $expected = $pricing->estimateTripFare($pricing->snapshot($rule), $tripKm ?? 0);
+
+        $this->assertSame($area->id, (int) $order->service_area_id);
+        $this->assertNotNull($order->pricing_snapshot_json);
+        $this->assertGreaterThan(1, $tripKm);
+
+        $shown = $this->as($captain)->getJson("/api/v1/captain/orders/{$id}")->assertOk()->json('data');
+        $this->assertSame(number_format($expected, 2, '.', ''), $shown['suggested_price_sar']);
+        $this->assertEqualsWithDelta($tripKm, (float) $shown['trip_distance_km'], 0.01);
+
+        $order->forceFill([
+            'service_area_id' => null,
+            'pricing_snapshot_json' => ['captured_at' => now()->toIso8601String()],
+        ])->save();
+
+        $again = $this->as($captain)->getJson("/api/v1/captain/orders/{$id}")->assertOk()->json('data');
+        $this->assertSame($shown['suggested_price_sar'], $again['suggested_price_sar']);
+        $this->assertEqualsWithDelta($tripKm, (float) $again['trip_distance_km'], 0.01);
+    }
+
+    public function test_operating_fees_follow_the_rule_when_the_snapshot_is_incomplete(): void
+    {
+        $admin = AdminUser::query()->where('email', 'admin@zahab.local')->firstOrFail();
+        app(PricingService::class)->createRule([
+            'name_ar' => 'تسعير التوصيل',
+            'price_per_km_sar' => 2.00,
+            'min_delivery_fee_sar' => 15.00,
+            'service_fee_sar' => 2.00,
+            'platform_commission_type' => 'percent',
+            'platform_commission_value' => 10.00,
+            'peak_hour_fee_sar' => 0,
+            'effective_from' => now()->subDay(),
+            'is_active' => true,
+        ], $admin->id);
+
+        $customer = $this->customer();
+        $order = $this->createOrder($customer);
+        $order->forceFill(['pricing_snapshot_json' => ['captured_at' => now()->toIso8601String()]])->save();
+
+        $shown = $this->as($customer)->getJson("/api/v1/customer/orders/{$order->public_id}")->assertOk()->json('data');
+        $this->assertSame('2.00', $shown['operational_fee_sar']);
     }
 }

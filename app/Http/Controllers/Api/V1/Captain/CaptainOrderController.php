@@ -118,6 +118,39 @@ class CaptainOrderController extends Controller
         return $this->ok($this->heldOrder($captain, 'active'));
     }
 
+    public function collectPlace(Request $request, Order $order): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        if (! $order->isHeldBy((int) $user->id)) {
+            return $this->error('forbidden', 'Not your assignment', 403);
+        }
+        if ($order->service_type !== 'storeOrder' || $order->status !== 'offerSelected') {
+            return $this->error('place_not_collectable', 'لا يمكن تسجيل الاستلام في هذه الحالة', 422);
+        }
+
+        $data = $request->validate([
+            'category' => ['required', 'string', 'max:32'],
+        ]);
+        $payload = is_array($order->payload) ? $order->payload : [];
+        $categories = array_map('strval', is_array($payload['categories'] ?? null) ? $payload['categories'] : []);
+        if (! in_array($data['category'], $categories, true)) {
+            return $this->error('unknown_place', 'هذا المكان ليس ضمن الطلب', 422);
+        }
+
+        $collected = array_values(array_unique(array_map(
+            'strval',
+            is_array($payload['collected_places'] ?? null) ? $payload['collected_places'] : [],
+        )));
+        if (! in_array($data['category'], $collected, true)) {
+            $collected[] = $data['category'];
+        }
+        $payload['collected_places'] = $collected;
+        $order->forceFill(['payload' => $payload])->save();
+
+        return $this->ok(new CaptainOrderResource($order->fresh()->load(CaptainOrderResource::RELATIONS)));
+    }
+
     public function show(Request $request, Order $order, OrderDispatchService $dispatch, PricingService $pricing): JsonResponse
     {
         /** @var User $user */

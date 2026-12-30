@@ -121,12 +121,19 @@
                 <span class="money">{{ number_format((float) $order->extra_places_fee_sar, 2) }} ر.س</span>
             </div>
             @endif
+            @php $operationalFee = app(\App\Services\Pricing\CustomerOfferQuote::class)->operationalFee($order); @endphp
+            @if ($operationalFee > 0)
+            <div class="financial-line">
+                <span>التكاليف التشغيلية</span>
+                <span class="money">{{ number_format($operationalFee, 2) }} ر.س</span>
+            </div>
+            @endif
             <div class="financial-line">
                 <span>الخصومات والكوبونات {{ $order->coupon_code ? '('.$order->coupon_code.')' : '' }}</span>
                 <span class="money">- {{ number_format((float)$order->discount_sar, 2) }} ر.س</span>
             </div>
             <div class="financial-line">
-                <span>الضريبة (تُحتسب على رسوم التوصيل فقط)</span>
+                <span>الضريبة (تُحتسب على رسوم التوصيل والأماكن الإضافية)</span>
                 <span class="money">+ {{ number_format((float)$order->tax_sar, 2) }} ر.س</span>
             </div>
             <div class="financial-line">

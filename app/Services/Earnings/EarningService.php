@@ -36,6 +36,7 @@ class EarningService
         }
 
         $captain = Captain::query()->find($assignment->captain_user_id);
+        $this->reimbursePurchases($order);
 
         // STRICT SEPARATION: Company drivers never auto-accrue per-order earnings!
         if ($captain && $captain->isCompanyDriver()) {
@@ -72,7 +73,7 @@ class EarningService
         $extraPlaces = app(\App\Services\Pricing\ExtraPlaceFee::class)->forOrder($order);
         $gross = round($delivery + $extraPlaces, 2);
 
-        $rule = $this->pricing->resolveRule($order->service_area_id, $order->service_type, $order->created_at);
+        $rule = $this->pricing->resolveRuleForOrder($order, $order->created_at);
         $commission = $captain
             ? $this->pricing->calculateIndependentCommission($captain, $delivery, $rule, $order->pricing_snapshot_json)
             : 0.0;
@@ -144,5 +145,97 @@ class EarningService
 
             return $entry;
         });
+    }
+
+    /**
+     * Purchases stay outside delivery profit.
+     * Online payment returns the purchase cost to the driver wallet.
+     * Cash purchases are already collected by the driver, so they are recorded for the wallet view only.
+     */
+    public function reimbursePurchases(Order $order): ?EarningEntry
+    {
+        $purchases = round((float) ($order->purchases_amount_sar ?? 0), 2);
+        if ($purchases <= 0) {
+            return null;
+        }
+
+        $assignment = Assignment::query()->where('order_id', $order->id)->first();
+        if (! $assignment) {
+            return null;
+        }
+
+        $existing = EarningEntry::query()
+            ->where('order_id', $order->id)
+            ->where('kind', 'purchases')
+            ->first();
+        if ($existing) {
+            return $existing;
+        }
+
+        $online = $this->paidOnline($order);
+        $captain = Captain::query()->find($assignment->captain_user_id);
+
+        return DB::transaction(function () use ($order, $assignment, $purchases, $online, $captain) {
+            $entry = EarningEntry::query()->create([
+                'captain_user_id' => $assignment->captain_user_id,
+                'order_id' => $order->id,
+                'assignment_id' => $assignment->id,
+                'kind' => 'purchases',
+                'gross_sar' => $purchases,
+                'commission_sar' => 0,
+                'net_sar' => $purchases,
+                'status' => $online ? 'available' : 'collected_cash',
+                'available_at' => $online ? now() : null,
+            ]);
+
+            if ($online) {
+                $this->ledger->post([
+                    'idempotency_key' => "order:{$order->id}:purchase_reimbursement",
+                    'category' => 'purchase_reimbursement',
+                    'account_scope' => $captain?->isCompanyDriver() ? 'driver_company' : 'driver_independent',
+                    'direction' => 'credit',
+                    'amount_sar' => $purchases,
+                    'order_id' => $order->id,
+                    'captain_user_id' => $assignment->captain_user_id,
+                    'reference_type' => 'earning_entry',
+                    'reference_id' => $entry->id,
+                    'description' => 'تكلفة مشتريات مستردة للسائق #'.$order->public_id,
+                ]);
+            }
+
+            return $entry;
+        });
+    }
+
+    /** Credit delivered store orders that finished before purchase reimbursement existed. */
+    public function settleMissingPurchaseReimbursements(int $captainUserId): void
+    {
+        $orders = Order::query()
+            ->where('status', 'delivered')
+            ->where('purchases_amount_sar', '>', 0)
+            ->whereHas('assignment', fn ($query) => $query->where('captain_user_id', $captainUserId))
+            ->whereDoesntHave('earningEntries', fn ($query) => $query->where('kind', 'purchases'))
+            ->get();
+
+        foreach ($orders as $order) {
+            $this->reimbursePurchases($order);
+        }
+    }
+
+    public function paidOnline(Order $order): bool
+    {
+        if (in_array((string) $order->payment_method, ['cash'], true) && ! in_array((string) $order->payment_status, ['captured', 'paid'], true)) {
+            return false;
+        }
+
+        if (in_array((string) $order->payment_status, ['captured', 'paid'], true)) {
+            return true;
+        }
+
+        if ((float) ($order->total_paid_sar ?? 0) > 0) {
+            return true;
+        }
+
+        return in_array((string) $order->payment_method, ['wallet', 'card', 'mada', 'applePay', 'apple_pay'], true);
     }
 }

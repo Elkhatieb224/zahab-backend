@@ -7,6 +7,7 @@ use App\Models\DriverSubscription;
 use App\Models\Order;
 use App\Models\PricingRule;
 use App\Models\PricingRuleHistory;
+use App\Models\ServiceArea;
 use App\Services\Audit\AuditLogger;
 use App\Support\Geo;
 use Carbon\Carbon;
@@ -57,6 +58,76 @@ class PricingService
 
             return $score;
         })->first();
+    }
+
+    /**
+     * The rule that should price this order.
+     * Customer orders often arrive without a service area, while the admin rule is tied to one.
+     */
+    public function resolveRuleForOrder(Order $order, ?Carbon $at = null): ?PricingRule
+    {
+        $areaId = $order->service_area_id !== null
+            ? (int) $order->service_area_id
+            : $this->areaIdForOrder($order);
+        $when = $at ?? $order->created_at;
+        $rule = $this->resolveRule($areaId, $order->service_type, $when);
+        if ($rule) {
+            return $rule;
+        }
+
+        if ($when !== null) {
+            $rule = $this->resolveRule($areaId, $order->service_type, now());
+            if ($rule) {
+                return $rule;
+            }
+        }
+
+        return $this->fallbackRule($order, $areaId, $when ?? now());
+    }
+
+    public function areaIdForOrder(Order $order): ?int
+    {
+        $point = $this->pricingPoint($order);
+
+        return $point === null ? null : $this->areaIdForPoint($point[0], $point[1]);
+    }
+
+    public function areaIdForPoint(mixed $lat, mixed $lng): ?int
+    {
+        if (! Geo::isValid($lat, $lng)) {
+            return null;
+        }
+
+        $lat = (float) $lat;
+        $lng = (float) $lng;
+        $areas = ServiceArea::query()->where('is_active', true)->get();
+        if ($areas->isEmpty()) {
+            return null;
+        }
+
+        $inside = $areas->filter(fn (ServiceArea $area) => $this->polygonContains($area->polygon_json, $lat, $lng));
+        if ($inside->count() === 1) {
+            return (int) $inside->first()->id;
+        }
+
+        $pool = $inside->isNotEmpty() ? $inside : $areas;
+        $nearest = null;
+        $nearestKm = null;
+        foreach ($pool as $area) {
+            if (! Geo::isValid($area->center_lat, $area->center_lng)) {
+                continue;
+            }
+            $km = Geo::distanceKm($lat, $lng, (float) $area->center_lat, (float) $area->center_lng);
+            if ($nearestKm === null || $km < $nearestKm) {
+                $nearestKm = $km;
+                $nearest = $area;
+            }
+        }
+        if ($nearest) {
+            return (int) $nearest->id;
+        }
+
+        return $areas->count() === 1 ? (int) $areas->first()->id : null;
     }
 
     /**
@@ -142,8 +213,8 @@ class PricingService
     {
         $snapshot = is_array($order->pricing_snapshot_json) ? $order->pricing_snapshot_json : null;
         $rule = null;
-        if ($snapshot === null || $snapshot === []) {
-            $rule = $this->resolveRule($order->service_area_id, $order->service_type, $order->created_at);
+        if (! $this->snapshotCanPrice($snapshot)) {
+            $rule = $this->resolveRuleForOrder($order, $order->created_at);
             $snapshot = $this->snapshot($rule);
         } elseif (isset($snapshot['pricing_rule_id'])) {
             $rule = PricingRule::query()->find($snapshot['pricing_rule_id']);
@@ -152,15 +223,16 @@ class PricingService
             }
         }
 
-        $tripKm = $this->tripDistanceKm($order);
-        $peakHours = $snapshot['peak_hours_json'] ?? $rule?->peak_hours_json;
-        $isPeak = $this->isPeakAt(is_array($peakHours) ? $peakHours : null, $order->created_at ?? now());
-        $price = $this->estimateFromSnapshot($snapshot, $tripKm ?? 0.0, false, $isPeak);
-        $commission = $this->effectiveCommission($captain, $rule, $snapshot);
+        if ($order->exists && ! isset(($order->pricing_snapshot_json ?? [])['quote_frozen_at'])) {
+            $order = $this->freezeQuote($order);
+        }
+
+        $quote = $this->quoteOrder($order);
+        $commission = $this->effectiveCommission($captain, $rule, is_array($order->pricing_snapshot_json) ? $order->pricing_snapshot_json : $snapshot);
 
         return [
-            'trip_distance_km' => $tripKm,
-            'suggested_price_sar' => $price > 0 ? number_format($price, 2, '.', '') : null,
+            'trip_distance_km' => $quote['trip_distance_km'] === null ? null : (float) $quote['trip_distance_km'],
+            'suggested_price_sar' => $quote['suggested_price_sar'],
             'commission_type' => $commission['type'],
             'commission_value' => number_format($commission['value'], 2, '.', ''),
         ];
@@ -195,23 +267,46 @@ class PricingService
     public function routePoints(Order $order): array
     {
         $points = [];
-        $places = is_array($order->payload) ? ($order->payload['places'] ?? null) : null;
-        if ($order->service_type === 'storeOrder' && is_array($places)) {
+        $payload = is_array($order->payload) ? $order->payload : [];
+        $places = $payload['places'] ?? null;
+        $categories = $payload['categories'] ?? null;
+
+        if ($order->service_type === 'storeOrder' && is_array($categories) && $categories !== []) {
+            $byCategory = [];
+            if (is_array($places)) {
+                foreach ($places as $place) {
+                    if (is_array($place) && isset($place['category'])) {
+                        $byCategory[(string) $place['category']] = $place;
+                    }
+                }
+            }
+            foreach ($categories as $category) {
+                $place = $byCategory[(string) $category] ?? null;
+                if (! is_array($place) || ! Geo::isValid($place['lat'] ?? null, $place['lng'] ?? null)) {
+                    return [];
+                }
+                $points[] = [(float) $place['lat'], (float) $place['lng']];
+            }
+        } elseif ($order->service_type === 'storeOrder' && is_array($places) && $places !== []) {
             foreach ($places as $place) {
                 if (! is_array($place) || ! Geo::isValid($place['lat'] ?? null, $place['lng'] ?? null)) {
-                    continue;
+                    return [];
                 }
                 $points[] = [(float) $place['lat'], (float) $place['lng']];
             }
         }
 
-        if ($points === [] && Geo::isValid($order->pickup_lat, $order->pickup_lng)) {
+        if ($points === []) {
+            if (! Geo::isValid($order->pickup_lat, $order->pickup_lng)) {
+                return [];
+            }
             $points[] = [(float) $order->pickup_lat, (float) $order->pickup_lng];
         }
 
-        if (Geo::isValid($order->delivery_lat, $order->delivery_lng)) {
-            $points[] = [(float) $order->delivery_lat, (float) $order->delivery_lng];
+        if (! Geo::isValid($order->delivery_lat, $order->delivery_lng)) {
+            return [];
         }
+        $points[] = [(float) $order->delivery_lat, (float) $order->delivery_lng];
 
         return $points;
     }
@@ -236,6 +331,91 @@ class PricingService
         }
 
         return round($fee, 2);
+    }
+
+    /**
+     * Suggested price = route kilometres × price per km + the fixed order fee.
+     * Service, peak, extra places, and VAT stay outside this suggestion.
+     *
+     * @param  array<string, mixed>|null  $snapshot
+     */
+    public function estimateTripFare(?array $snapshot, float $distanceKm = 0): float
+    {
+        if (! is_array($snapshot) || ! isset($snapshot['min_delivery_fee_sar'], $snapshot['price_per_km_sar'])) {
+            return 0.0;
+        }
+
+        if (($snapshot['suggested_pricing_enabled'] ?? true) === false) {
+            return 0.0;
+        }
+
+        $perKm = (float) $snapshot['price_per_km_sar'];
+        $fixed = (float) $snapshot['min_delivery_fee_sar'];
+
+        return round(($distanceKm * $perKm) + $fixed, 2);
+    }
+
+    /**
+     * One suggested price for the customer, the captain, and the stored order.
+     *
+     * @return array{trip_distance_km: string|null, suggested_price_sar: string|null, price_per_km_sar: string|null, fixed_order_fee_sar: string|null, suggested_pricing_enabled: bool}
+     */
+    public function quoteOrder(Order $order): array
+    {
+        $snapshot = is_array($order->pricing_snapshot_json) ? $order->pricing_snapshot_json : null;
+        if (is_array($snapshot) && isset($snapshot['quote_frozen_at'])) {
+            return [
+                'trip_distance_km' => $snapshot['trip_distance_km'] ?? null,
+                'suggested_price_sar' => $snapshot['suggested_price_sar'] ?? null,
+                'price_per_km_sar' => isset($snapshot['price_per_km_sar']) ? number_format((float) $snapshot['price_per_km_sar'], 2, '.', '') : null,
+                'fixed_order_fee_sar' => isset($snapshot['min_delivery_fee_sar']) ? number_format((float) $snapshot['min_delivery_fee_sar'], 2, '.', '') : null,
+                'suggested_pricing_enabled' => ($snapshot['suggested_pricing_enabled'] ?? true) !== false,
+            ];
+        }
+
+        if (! $this->snapshotCanPrice($snapshot)) {
+            $snapshot = $this->snapshot($this->resolveRuleForOrder($order, $order->created_at ?? now()));
+        }
+
+        $enabled = ($snapshot['suggested_pricing_enabled'] ?? true) !== false;
+        $tripKm = $this->tripDistanceKm($order);
+        $price = ($enabled && $tripKm !== null)
+            ? $this->estimateTripFare($snapshot, $tripKm)
+            : 0.0;
+
+        return [
+            'trip_distance_km' => $tripKm === null ? null : number_format($tripKm, 2, '.', ''),
+            'suggested_price_sar' => $price > 0 ? number_format($price, 2, '.', '') : null,
+            'price_per_km_sar' => isset($snapshot['price_per_km_sar']) ? number_format((float) $snapshot['price_per_km_sar'], 2, '.', '') : null,
+            'fixed_order_fee_sar' => isset($snapshot['min_delivery_fee_sar']) ? number_format((float) $snapshot['min_delivery_fee_sar'], 2, '.', '') : null,
+            'suggested_pricing_enabled' => $enabled,
+        ];
+    }
+
+    /** Store the quote calculated at creation so later rule edits cannot change it. */
+    public function freezeQuote(Order $order): Order
+    {
+        $snapshot = is_array($order->pricing_snapshot_json) ? $order->pricing_snapshot_json : [];
+        if (! $this->snapshotCanPrice($snapshot)) {
+            $snapshot = $this->snapshot($this->resolveRuleForOrder($order, $order->created_at ?? now())) ?? $snapshot;
+        }
+
+        $order->pricing_snapshot_json = $snapshot;
+        $quote = $this->quoteOrder($order);
+        $frozen = array_merge($snapshot, [
+            'trip_distance_km' => $quote['trip_distance_km'],
+            'suggested_price_sar' => $quote['suggested_price_sar'],
+            'fixed_order_fee_sar' => $quote['fixed_order_fee_sar'],
+            'suggested_pricing_enabled' => $quote['suggested_pricing_enabled'],
+            'quote_frozen_at' => now()->toIso8601String(),
+        ]);
+        Order::query()->whereKey($order->id)->update([
+            'pricing_snapshot_json' => json_encode($frozen),
+        ]);
+        $order->pricing_snapshot_json = $frozen;
+        $order->syncOriginal();
+
+        return $order->refresh();
     }
 
     /**
@@ -388,8 +568,161 @@ class PricingService
             'special_order_fee_sar' => (string) $rule->special_order_fee_sar,
             'peak_hour_fee_sar' => (string) $rule->peak_hour_fee_sar,
             'peak_hours_json' => $rule->peak_hours_json,
+            'suggested_pricing_enabled' => (bool) ($rule->suggested_pricing_enabled ?? true),
             'captured_at' => now()->toIso8601String(),
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $snapshot
+     */
+    private function snapshotCanPrice(?array $snapshot): bool
+    {
+        return is_array($snapshot)
+            && isset($snapshot['min_delivery_fee_sar'], $snapshot['price_per_km_sar']);
+    }
+
+    /**
+     * @return array{0: float, 1: float}|null
+     */
+    private function pricingPoint(Order $order): ?array
+    {
+        if (Geo::isValid($order->delivery_lat, $order->delivery_lng)) {
+            return [(float) $order->delivery_lat, (float) $order->delivery_lng];
+        }
+        if (Geo::isValid($order->pickup_lat, $order->pickup_lng)) {
+            return [(float) $order->pickup_lat, (float) $order->pickup_lng];
+        }
+
+        $places = is_array($order->payload) ? ($order->payload['places'] ?? null) : null;
+        if (is_array($places)) {
+            foreach ($places as $place) {
+                if (is_array($place) && Geo::isValid($place['lat'] ?? null, $place['lng'] ?? null)) {
+                    return [(float) $place['lat'], (float) $place['lng']];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function fallbackRule(Order $order, ?int $areaId, Carbon $at): ?PricingRule
+    {
+        $candidates = PricingRule::query()
+            ->where('is_active', true)
+            ->where(fn ($q) => $q->whereNull('effective_from')->orWhere('effective_from', '<=', $at))
+            ->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>=', $at))
+            ->where(function ($q) use ($order) {
+                $q->whereNull('service_type');
+                if ($order->service_type) {
+                    $q->orWhere('service_type', $order->service_type);
+                }
+            })
+            ->get();
+
+        if ($candidates->isEmpty() && $at->lt(now()->subSecond())) {
+            return $this->fallbackRule($order, $areaId, now());
+        }
+        if ($candidates->isEmpty()) {
+            return null;
+        }
+
+        $typed = $candidates->filter(fn (PricingRule $rule) => $rule->service_type === $order->service_type);
+        $pool = $typed->isNotEmpty() ? $typed : $candidates;
+
+        if ($areaId !== null) {
+            $scoped = $pool->filter(
+                fn (PricingRule $rule) => $rule->service_area_id === null || (int) $rule->service_area_id === $areaId
+            );
+            if ($scoped->isNotEmpty()) {
+                $pool = $scoped;
+            }
+        }
+
+        if ($pool->count() === 1) {
+            return $pool->first();
+        }
+
+        $point = $this->pricingPoint($order);
+        if ($point !== null) {
+            $best = null;
+            $bestKm = null;
+            foreach ($pool as $rule) {
+                if ($rule->service_area_id === null) {
+                    continue;
+                }
+                $area = ServiceArea::query()->find($rule->service_area_id);
+                if (! $area || ! Geo::isValid($area->center_lat, $area->center_lng)) {
+                    continue;
+                }
+                $km = Geo::distanceKm($point[0], $point[1], (float) $area->center_lat, (float) $area->center_lng);
+                if ($bestKm === null || $km < $bestKm) {
+                    $bestKm = $km;
+                    $best = $rule;
+                }
+            }
+            if ($best) {
+                return $best;
+            }
+        }
+
+        return $pool->sortByDesc('id')->first();
+    }
+
+    private function polygonContains(mixed $polygon, float $lat, float $lng): bool
+    {
+        $ring = $this->polygonRing($polygon);
+        if (count($ring) < 3) {
+            return false;
+        }
+
+        $inside = false;
+        for ($i = 0, $j = count($ring) - 1; $i < count($ring); $j = $i++) {
+            $latI = $ring[$i][0];
+            $lngI = $ring[$i][1];
+            $latJ = $ring[$j][0];
+            $lngJ = $ring[$j][1];
+            $crosses = (($latI > $lat) !== ($latJ > $lat))
+                && ($lng < ($lngJ - $lngI) * ($lat - $latI) / (($latJ - $latI) ?: 1e-12) + $lngI);
+            if ($crosses) {
+                $inside = ! $inside;
+            }
+        }
+
+        return $inside;
+    }
+
+    /**
+     * @return list<array{0: float, 1: float}>
+     */
+    private function polygonRing(mixed $polygon): array
+    {
+        if (! is_array($polygon) || $polygon === []) {
+            return [];
+        }
+
+        if (($polygon['type'] ?? null) === 'Polygon' && isset($polygon['coordinates'][0]) && is_array($polygon['coordinates'][0])) {
+            $polygon = $polygon['coordinates'][0];
+        } elseif (isset($polygon['coordinates']) && is_array($polygon['coordinates'])) {
+            $polygon = $polygon['coordinates'];
+        }
+
+        $ring = [];
+        foreach ($polygon as $point) {
+            if (! is_array($point)) {
+                continue;
+            }
+            if (isset($point['lat'], $point['lng']) && Geo::isValid($point['lat'], $point['lng'])) {
+                $ring[] = [(float) $point['lat'], (float) $point['lng']];
+                continue;
+            }
+            if (isset($point[0], $point[1]) && is_numeric($point[0]) && is_numeric($point[1])) {
+                // GeoJSON stores longitude first.
+                $ring[] = [(float) $point[1], (float) $point[0]];
+            }
+        }
+
+        return $ring;
     }
 
     private function applyCommissionFormula(float $deliveryFee, string $type, float $value): float

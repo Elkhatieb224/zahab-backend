@@ -55,14 +55,29 @@ class OrderService
             throw new InvalidArgumentException('carRental is not an orderable service');
         }
 
-        $areaId = isset($extra['service_area_id']) ? (int) $extra['service_area_id'] : null;
-        $activeRule = $this->pricing->resolveRule($areaId, $serviceType->value);
-        $snapshot = $this->pricing->snapshot($activeRule);
-
+        $payload = $this->orderedStorePayload($serviceType, $payload);
         $locations = $this->checkedLocations(
             $serviceType,
             $this->withStorePlaces($serviceType, $payload, $this->extractLocations($payload, $extra)),
         );
+
+        $areaId = isset($extra['service_area_id']) ? (int) $extra['service_area_id'] : null;
+        if ($areaId === null) {
+            $areaId = $this->pricing->areaIdForPoint(
+                $locations['delivery_lat'] ?? $locations['pickup_lat'] ?? null,
+                $locations['delivery_lng'] ?? $locations['pickup_lng'] ?? null,
+            );
+        }
+        $probe = new Order([
+            'service_type' => $serviceType->value,
+            'service_area_id' => $areaId,
+            'pickup_lat' => $locations['pickup_lat'] ?? null,
+            'pickup_lng' => $locations['pickup_lng'] ?? null,
+            'delivery_lat' => $locations['delivery_lat'] ?? null,
+            'delivery_lng' => $locations['delivery_lng'] ?? null,
+            'payload' => $payload,
+        ]);
+        $snapshot = $this->pricing->snapshot($this->pricing->resolveRuleForOrder($probe, now()));
 
         return DB::transaction(function () use ($customerUserId, $serviceType, $payload, $title, $couponCode, $extra, $areaId, $snapshot, $locations) {
             $order = Order::query()->create(array_merge([
@@ -86,6 +101,7 @@ class OrderService
             ]))));
 
             $this->recordHistory($order, null, OrderStatus::WaitingOffers->value, 'customer', $customerUserId, 'Order created');
+            $order = $this->pricing->freezeQuote($order);
             $this->dispatch->start($order);
 
             return $order;
@@ -251,6 +267,9 @@ class OrderService
             if ($holder?->status === 'queued' && $to !== OrderStatus::WaitingOffers) {
                 throw new InvalidArgumentException('هذا الطلب قادم، ويبدأ تلقائيًا بعد إنهاء الطلب الحالي');
             }
+            if (! $force && $to === OrderStatus::PickedUp) {
+                $this->assertStorePlacesCollected($order);
+            }
             // The captain who asked may have been replaced while this request was waiting.
             if ($actorUserId !== null && (int) $holder?->captain_user_id !== $actorUserId) {
                 throw new InvalidArgumentException('Not your assignment');
@@ -397,7 +416,7 @@ class OrderService
                 'total_paid_sar', 'reconciliation_status', 'reconciliation_diff_sar',
             ]);
 
-            $expected = round(max(0, $actualPurchasesSar + $deliveryFeeSar + $this->extraPlaceFee->forOrder($order) + $taxSar - $discountSar), 2);
+            $expected = round(max(0, $actualPurchasesSar + $deliveryFeeSar + $this->extraPlaceFee->forOrder($order) + app(\App\Services\Pricing\CustomerOfferQuote::class)->operationalFee($order) + $taxSar - $discountSar), 2);
             $paid = round((float) $order->total_paid_sar, 2);
             $diff = round($paid - $expected, 2);
 
@@ -441,6 +460,30 @@ class OrderService
         return $this->captainLocations->updateForOrder($order, $captainId, $lat, $lng);
     }
 
+    private function assertStorePlacesCollected(Order $order): void
+    {
+        if ($order->service_type !== 'storeOrder') {
+            return;
+        }
+        $payload = is_array($order->payload) ? $order->payload : [];
+        $categories = array_values(array_unique(array_map(
+            'strval',
+            is_array($payload['categories'] ?? null) ? $payload['categories'] : [],
+        )));
+        if (count($categories) < 2) {
+            return;
+        }
+        $collected = array_map(
+            'strval',
+            is_array($payload['collected_places'] ?? null) ? $payload['collected_places'] : [],
+        );
+        foreach ($categories as $category) {
+            if (! in_array($category, $collected, true)) {
+                throw new InvalidArgumentException('استلم من كل الأماكن أولاً');
+            }
+        }
+    }
+
     private function openAssignment(Order $order): ?Assignment
     {
         return Assignment::query()
@@ -458,6 +501,44 @@ class OrderService
      * @param  array<string, mixed>  $locations
      * @return array<string, mixed>
      */
+    /**
+     * Store pickup stops follow the category order saved on the order.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private function orderedStorePayload(ServiceType $type, array $payload): array
+    {
+        if ($type !== ServiceType::StoreOrder) {
+            return $payload;
+        }
+
+        $categories = $payload['categories'] ?? null;
+        $places = $payload['places'] ?? null;
+        if (! is_array($categories) || ! is_array($places) || $categories === []) {
+            return $payload;
+        }
+
+        $byCategory = [];
+        foreach ($places as $place) {
+            if (is_array($place) && isset($place['category'])) {
+                $byCategory[(string) $place['category']] = $place;
+            }
+        }
+
+        $ordered = [];
+        foreach ($categories as $category) {
+            if (isset($byCategory[(string) $category])) {
+                $ordered[] = $byCategory[(string) $category];
+            }
+        }
+        if ($ordered !== []) {
+            $payload['places'] = $ordered;
+        }
+
+        return $payload;
+    }
+
     private function withStorePlaces(ServiceType $type, array $payload, array $locations): array
     {
         if ($type !== ServiceType::StoreOrder) {

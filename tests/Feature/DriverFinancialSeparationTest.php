@@ -197,17 +197,27 @@ class DriverFinancialSeparationTest extends TestCase
 
         // Scenario 12: Company driver MUST NOT get per-order earning or independent commission!
         $this->assertNull($entryCompany);
-        $this->assertDatabaseMissing('earning_entries', ['captain_user_id' => $companyUser->id]);
+        $this->assertDatabaseMissing('earning_entries', [
+            'captain_user_id' => $companyUser->id,
+            'kind' => 'fare',
+        ]);
         $this->assertDatabaseMissing('financial_transactions', [
             'captain_user_id' => $companyUser->id,
             'category' => 'independent_driver_earning',
         ]);
 
         // Scenario 11: Independent driver gets delivery fee (20) - 20% commission (4) = 16 SAR.
-        // Purchases (150 SAR) MUST NOT be included in driver earnings or platform commission!
+        // Purchases (150 SAR) stay outside delivery profit and platform commission.
         $this->assertNotNull($entryIndependent);
         $this->assertSame('16.00', number_format((float) $entryIndependent->net_sar, 2, '.', ''));
+        $this->assertSame('fare', $entryIndependent->kind);
         $this->assertSame('4.00', number_format((float) $orderB->fresh()->platform_commission_sar, 2, '.', ''));
+        $this->assertDatabaseHas('earning_entries', [
+            'order_id' => $orderB->id,
+            'kind' => 'purchases',
+            'net_sar' => 150,
+            'status' => 'collected_cash',
+        ]);
 
         // Platform accounting summary MUST exclude 150 SAR purchases from platform revenue
         $summary = app(LedgerService::class)->platformSummary();

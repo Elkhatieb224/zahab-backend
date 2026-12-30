@@ -38,6 +38,7 @@ class PricingController extends Controller
             'max_order_value_sar' => ['nullable', 'numeric', 'min:0'],
             'effective_from' => ['nullable', 'date'],
             'effective_to' => ['nullable', 'date', 'after_or_equal:effective_from'],
+            'suggested_pricing_enabled' => ['nullable', 'boolean'],
             'reason' => ['nullable', 'string', 'max:500'],
         ]);
 
@@ -58,6 +59,7 @@ class PricingController extends Controller
             'effective_from' => $data['effective_from'] ?: now(),
             'effective_to' => $data['effective_to'] ?: null,
             'is_active' => true,
+            'suggested_pricing_enabled' => $request->boolean('suggested_pricing_enabled', true),
         ], (int) auth('admin')->id(), $data['reason'] ?? null);
 
         return back()->with('status', 'تم إنشاء قاعدة التسعير وتوثيق الإصدار الأول.');
@@ -74,6 +76,7 @@ class PricingController extends Controller
             'special_order_fee_sar' => ['nullable', 'numeric', 'min:0'],
             'peak_hour_fee_sar' => ['nullable', 'numeric', 'min:0'],
             'is_active' => ['nullable', 'boolean'],
+            'suggested_pricing_enabled' => ['nullable', 'boolean'],
             'reason' => ['required', 'string', 'max:500'],
         ]);
 
@@ -86,6 +89,7 @@ class PricingController extends Controller
             'special_order_fee_sar' => $data['special_order_fee_sar'] ?? 0,
             'peak_hour_fee_sar' => $data['peak_hour_fee_sar'] ?? 0,
             'is_active' => $request->boolean('is_active', true),
+            'suggested_pricing_enabled' => $request->boolean('suggested_pricing_enabled'),
         ], (int) auth('admin')->id(), $data['reason']);
 
         return back()->with('status', 'تم تحديث قاعدة التسعير مع حفظ النسخة التاريخية وعدم التأثير على الطلبات السابقة.');

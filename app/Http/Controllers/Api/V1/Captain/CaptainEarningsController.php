@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\DriverDeduction;
 use App\Models\DriverReward;
 use App\Models\EarningEntry;
+use App\Services\Earnings\EarningService;
 use App\Services\Withdrawals\WithdrawalService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -26,12 +27,14 @@ class CaptainEarningsController extends Controller
         Carbon::FRIDAY => 'ج',
     ];
 
-    public function index(Request $request, WithdrawalService $withdrawals): JsonResponse
+    public function index(Request $request, WithdrawalService $withdrawals, EarningService $earnings): JsonResponse
     {
         $captain = $request->user()->captain;
         if (! $captain) {
             return $this->error('forbidden', 'Captain required', 403);
         }
+
+        $earnings->settleMissingPurchaseReimbursements($captain->user_id);
 
         $range = $request->string('range', 'week')->toString();
         if (! in_array($range, ['day', 'week', 'month'], true)) {
@@ -44,6 +47,8 @@ class CaptainEarningsController extends Controller
         [$chartStart, $chartEnd] = $this->chartBounds($range, $now);
 
         $fareTotal = $this->fareSum($captain->user_id, $periodStart, $periodEnd);
+        $purchaseTotal = $this->purchaseSum($captain->user_id, $periodStart, $periodEnd, 'available');
+        $purchaseCashTotal = $this->purchaseSum($captain->user_id, $periodStart, $periodEnd, 'collected_cash');
         $rewardTotal = $this->rewardSum($captain->user_id, $periodStart, $periodEnd);
         $deductionTotal = $this->deductionSum($captain->user_id, $periodStart, $periodEnd);
         $available = $withdrawals->availableSar($captain->user_id);
@@ -66,6 +71,8 @@ class CaptainEarningsController extends Controller
             'currency' => 'SAR',
             'range' => $range,
             'period_net_sar' => number_format($fareTotal, 2, '.', ''),
+            'period_purchases_sar' => number_format($purchaseTotal, 2, '.', ''),
+            'period_purchases_cash_sar' => number_format($purchaseCashTotal, 2, '.', ''),
             'period_rewards_sar' => number_format($rewardTotal, 2, '.', ''),
             'period_deductions_sar' => number_format($deductionTotal, 2, '.', ''),
             'period_total_sar' => number_format($fareTotal + $rewardTotal - $deductionTotal, 2, '.', ''),
@@ -138,6 +145,17 @@ class CaptainEarningsController extends Controller
     {
         return (float) EarningEntry::query()
             ->where('captain_user_id', $captainUserId)
+            ->where('kind', 'fare')
+            ->whereBetween('created_at', [$start->copy()->utc(), $end->copy()->utc()])
+            ->sum('net_sar');
+    }
+
+    private function purchaseSum(int $captainUserId, Carbon $start, Carbon $end, string $status): float
+    {
+        return (float) EarningEntry::query()
+            ->where('captain_user_id', $captainUserId)
+            ->where('kind', 'purchases')
+            ->where('status', $status)
             ->whereBetween('created_at', [$start->copy()->utc(), $end->copy()->utc()])
             ->sum('net_sar');
     }

@@ -54,12 +54,13 @@ class PaymentService
         $tax = (float) ($order->tax_sar ?? 0);
         $discount = (float) ($order->discount_sar ?? 0);
         $extraPlaces = app(\App\Services\Pricing\ExtraPlaceFee::class)->forOrder($order);
+        $operational = app(\App\Services\Pricing\CustomerOfferQuote::class)->operationalFee($order);
 
         if ($order->price_sar === null && $deliveryFee <= 0 && $purchases <= 0) {
             throw new InvalidArgumentException('Order has no price yet');
         }
 
-        $totalCapture = round(max(0, $deliveryFee + $extraPlaces + $purchases + $tax - $discount), 2);
+        $totalCapture = round(max(0, $deliveryFee + $extraPlaces + $operational + $purchases + $tax - $discount), 2);
         if ($totalCapture <= 0) {
             $totalCapture = round((float) $order->price_sar, 2);
         }
@@ -133,6 +134,7 @@ class PaymentService
                     'purchases_amount_sar' => $purchases,
                     'delivery_fee_sar' => $deliveryFee,
                     'extra_places_fee_sar' => app(\App\Services\Pricing\ExtraPlaceFee::class)->forOrder($order),
+                    'operational_fee_sar' => app(\App\Services\Pricing\CustomerOfferQuote::class)->operationalFee($order),
                     'discount_sar' => (float) $order->discount_sar,
                     'tax_sar' => (float) $order->tax_sar,
                 ],

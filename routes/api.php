@@ -74,6 +74,7 @@ Route::prefix('v1')->group(function () {
             Route::post('rental-leads', [CustomerRentalLeadController::class, 'store']);
             Route::get('orders', [CustomerOrderController::class, 'index']);
             Route::post('orders', [CustomerOrderController::class, 'store']);
+            Route::post('orders/quote', [CustomerOrderController::class, 'quote']);
             Route::get('orders/{order}', [CustomerOrderController::class, 'show']);
             Route::post('orders/{order}/cancel', [CustomerOrderController::class, 'cancel']);
             Route::post('orders/{order}/resend', [CustomerOrderController::class, 'resend'])->middleware('throttle:10,1');
@@ -117,6 +118,7 @@ Route::prefix('v1')->group(function () {
             Route::get('orders/{order}/invoice', [CaptainInvoiceController::class, 'show']);
             Route::post('orders/{order}/invoice', [CaptainInvoiceController::class, 'store']);
             Route::post('orders/{order}/status', [CaptainStatusController::class, 'update']);
+            Route::post('orders/{order}/collect-place', [CaptainOrderController::class, 'collectPlace']);
             Route::post('orders/{order}/picked-up', [CaptainStatusController::class, 'pickedUp']);
             Route::post('orders/{order}/on-the-way', [CaptainStatusController::class, 'onTheWay']);
             Route::post('orders/{order}/delivered', [CaptainStatusController::class, 'delivered']);

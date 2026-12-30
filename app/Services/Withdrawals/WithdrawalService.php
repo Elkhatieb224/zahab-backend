@@ -10,12 +10,16 @@ use App\Models\EarningEntry;
 use App\Models\Setting;
 use App\Models\Withdrawal;
 use App\Services\Audit\AuditLogger;
+use App\Services\Earnings\EarningService;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
 class WithdrawalService
 {
-    public function __construct(private readonly AuditLogger $audit) {}
+    public function __construct(
+        private readonly AuditLogger $audit,
+        private readonly EarningService $earnings,
+    ) {}
 
     public function request(Captain $captain, BankAccount $bank, float $amount): Withdrawal
     {
@@ -119,6 +123,8 @@ class WithdrawalService
 
     public function availableSar(int $captainUserId): string
     {
+        $this->earnings->settleMissingPurchaseReimbursements($captainUserId);
+
         $earned = EarningEntry::query()
             ->where('captain_user_id', $captainUserId)
             ->where('status', 'available')

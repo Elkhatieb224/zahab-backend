@@ -14,6 +14,7 @@ use App\Services\Dispatch\OrderDispatchService;
 use App\Services\Offers\OfferService;
 use App\Services\Orders\DeliveryCodeService;
 use App\Services\Orders\OrderService;
+use App\Services\Pricing\PricingService;
 use App\Services\Pricing\TaxService;
 use DomainException;
 use Illuminate\Database\Eloquent\Collection;
@@ -97,6 +98,33 @@ class CustomerOrderController extends Controller
         );
 
         return $this->ok($this->present($order), 201);
+    }
+
+    public function quote(Request $request, PricingService $pricing): JsonResponse
+    {
+        $data = $request->validate([
+            'service_type' => ['required', 'string', Rule::in(array_map(fn (ServiceType $t) => $t->value, ServiceType::cases()))],
+            'payload' => ['nullable', 'array'],
+            'pickup_lat' => ['nullable', 'numeric', 'between:-90,90'],
+            'pickup_lng' => ['nullable', 'numeric', 'between:-180,180'],
+            'delivery_lat' => ['required', 'numeric', 'between:-90,90'],
+            'delivery_lng' => ['required', 'numeric', 'between:-180,180'],
+            'service_area_id' => ['nullable', 'integer', 'exists:service_areas,id'],
+        ]);
+
+        $order = new Order([
+            'service_type' => $data['service_type'],
+            'service_area_id' => $data['service_area_id'] ?? null,
+            'pickup_lat' => $data['pickup_lat'] ?? null,
+            'pickup_lng' => $data['pickup_lng'] ?? null,
+            'delivery_lat' => $data['delivery_lat'],
+            'delivery_lng' => $data['delivery_lng'],
+            'payload' => $data['payload'] ?? [],
+            'created_at' => now(),
+        ]);
+        $order->pricing_snapshot_json = $pricing->snapshot($pricing->resolveRuleForOrder($order, now()));
+
+        return $this->ok($pricing->quoteOrder($order));
     }
 
     public function show(Request $request, Order $order, OrderDispatchService $dispatch): JsonResponse
@@ -194,6 +222,9 @@ class CustomerOrderController extends Controller
     private function present(Order $order): CustomerOrderResource
     {
         app(TaxService::class)->sync($order);
+        if (! isset(($order->pricing_snapshot_json ?? [])['quote_frozen_at'])) {
+            app(PricingService::class)->freezeQuote($order);
+        }
         $order->refresh()->load([...CustomerOrderResource::RELATIONS, 'invoice']);
         $order->setRelation('offers', $this->currentOffers($order));
 
@@ -210,6 +241,7 @@ class CustomerOrderController extends Controller
         $attemptId = $order->latestSearchAttempt()->value('id');
 
         return $order->offers()
+            ->with('order')
             ->when($attemptId, fn ($q) => $q->where('search_attempt_id', $attemptId))
             ->whereNotIn('status', ['withdrawn', 'voided'])
             ->latest('id')

@@ -30,6 +30,7 @@ class PricingRule extends Model
         'effective_from',
         'effective_to',
         'is_active',
+        'suggested_pricing_enabled',
         'version',
         'created_by_admin_id',
     ];
@@ -50,6 +51,7 @@ class PricingRule extends Model
             'effective_from' => 'datetime',
             'effective_to' => 'datetime',
             'is_active' => 'boolean',
+            'suggested_pricing_enabled' => 'boolean',
             'version' => 'integer',
         ];
     }
